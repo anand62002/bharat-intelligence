@@ -45,7 +45,12 @@ Stock analysis/
 │   │                           #   ensemble 0.6×FinBERT + 0.4×Haiku on top-5 headlines by decay weight;
 │   │                           #   requires optional HF_API_TOKEN; falls back gracefully on rate-limit
 │   ├── macro.py                # RBI, inflation, currency, global macro
-│   ├── institutional.py        # FII/DII flow analysis
+│   ├── institutional.py        # STOCK-level institutional activity (rewritten 2026-11-30): score =
+│   │                           #   50 + ownership trend ±20 (screener quarterly FII%+DII% change, 1q & 4q)
+│   │                           #   + bulk/block deals ±12.5 (institutional, round trips excluded, in days of
+│   │                           #   turnover) + delivery ±10 (20d vs 90d delivery %, signed by price)
+│   │                           #   + promoter ±7.5. Market-wide FII/DII = detail.market_flows, context only
+│   │                           #   (was ±30 of the score: 24/24 holdings scored 85). FULL/PARTIAL/NO_DATA.
 │   ├── sector_valuation.py     # Live sector PE regime vs 5-yr average
 │   │                           # SECTOR_LONGRUN_PE: 5-yr structural median (Dec 2019–Dec 2024)
 │   │                           # — used for regime classification AND as tier-2 fallback in
