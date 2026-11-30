@@ -232,6 +232,14 @@ def test_portfolio_transformer_carries_the_review():
     assert h["exitSignal"] == "HOLD"                                      # kept for the dashboard
 
 
+def test_portfolio_transformer_carries_yf_symbol():
+    # The API writes yf_symbol on every holding; the dashboard needs it to match
+    # recs like INDHOTEL.NS to a holding stored as IHCL.
+    h = api._transform_holding({"id": "h1", "symbol": "IHCL", "yf_symbol": "INDHOTEL.NS"})
+    assert h["yfSymbol"] == "INDHOTEL.NS"
+    assert api._transform_holding({"id": "h2", "symbol": "X"})["yfSymbol"] is None
+
+
 # ── invariant, on-demand path ─────────────────────────────────────────────────
 
 def test_invariant_live_reviews_must_equal_open_holdings():

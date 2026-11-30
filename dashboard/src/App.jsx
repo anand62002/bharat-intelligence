@@ -1065,8 +1065,9 @@ function DiscoveryDetail({s,narrow,isHeld,onBack,onAdd,onAsk,valuationCache,setV
 
 // ─── PORTFOLIO RECS ───────────────────────────────────────────────────────────
 // Brand-name holdings whose NSE/BSE ticker differs. Mirrors the aliases in
-// data/symbol_map.py::YF_SYMBOL_MAP and api/main.py::_NSE_OVERRIDES — only
-// needed because /api/portfolio returns yfSymbol=null for every holding.
+// data/symbol_map.py::YF_SYMBOL_MAP and api/main.py::_NSE_OVERRIDES. Since
+// 2026-11-30 /api/portfolio returns yfSymbol, so this is only a fallback for
+// holdings whose yf_symbol column is still empty; remove once none are.
 const HOLDING_TICKER_ALIASES={
   IHCL:"INDHOTEL", BHARATSEAT:"BHARATSE", HITACHIENERGYINDIA:"POWERINDIA", ZOMATO:"ETERNAL",
   MUTHOOT:"MUTHOOTFIN", LNT:"LT", "L&T":"LT", SHAKTIPUMPS:"SHAKTIPUMP",
