@@ -24,7 +24,6 @@ agents/institutional.py::_store_flow::0
 agents/institutional.py::analyse::0
 agents/macro.py::_fetch_india_macro_news::0
 agents/macro.py::_fetch_india_macro_news::1
-agents/macro.py::_fetch_india_macro_news::2
 agents/macro.py::analyse::0
 agents/market_digest.py::_fetch_market_headlines::0
 agents/market_digest.py::_fetch_market_headlines::1
@@ -73,8 +72,6 @@ data/fetchers.py::_try_nse_fii_dii::0
 data/fetchers.py::_try_nse_fii_dii::1
 data/fetchers.py::get_bse_announcements::0
 data/fetchers.py::get_hindi_headlines::0
-data/fetchers.py::get_hindi_headlines::1
-data/fetchers.py::get_rss_headlines::0
 data/fetchers.py::get_screener_data::0
 data/fetchers.py::get_screener_data::1
 data/fetchers.py::get_screener_history::0
