@@ -223,8 +223,8 @@ Stock analysis/
 │   #    16:45 — discovery re-check (agents/discovery_rescorer.py)
 │   #    12:30 — multibagger screen (P8-E); 16:50 — long-horizon book; Sun 08:00 — multibagger review
 │   #    17:00 — target updater (P7-A, stoploss ratchet + target extension + laggard review)
-│   #    18:45 (Mon–Fri) — NSE archives: bulk/block deals + delivery % (data/nse_archives.py)
-#    18:30 — outcome tracker (t+90/180/365 resolution + sentiment validation)
+│   #    18:30 — outcome tracker (t+90/180/365 resolution + sentiment validation)
+#    18:45 (Mon–Fri) — NSE archives: bulk/block deals + delivery % (data/nse_archives.py)
 │   #    07:45 (Sunday) — weekly health audit (scripts/weekly_audit.py)
 │   #    07:45 (1st of month) — historical backtest (agents/backtester.py)
 │
