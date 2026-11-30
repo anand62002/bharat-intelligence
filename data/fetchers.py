@@ -1096,9 +1096,26 @@ def get_bse_announcements(symbol: str = "", hours: int = 24) -> list[dict]:
 
 # ─── 5. SCREENER DATA ────────────────────────────────────────────────────────
 
+def _cagr_pct(end, start, years: int):
+    """Compound annual growth %, or None when either end is not positive.
+
+    A loss-making latest year made (end / start) negative, and a negative
+    number to the power 1/3 is complex in Python: round() then raised and the
+    whole get_screener_data() call failed (JITFINFRA, 2026-11-30).
+    """
+    try:
+        end, start = float(end), float(start)
+    except (TypeError, ValueError):
+        return None
+    if start <= 0 or end <= 0:
+        return None
+    return round(((end / start) ** (1 / years) - 1) * 100, 2)
+
+
 # P7-H: memoised for the duration of a run. fundamental, warren_bot,
 # mgmt_quality and governance_screener each fetch the same symbol — the first
 # three concurrently — so without this one symbol costs 4 identical requests.
+
 @memoise_run(key_fn=symbol_key)
 @persist_cache(kind="snapshot")
 def get_screener_data(symbol: str) -> dict | None:
@@ -1463,29 +1480,21 @@ def get_screener_data(symbol: str) -> dict | None:
                                         (vals[-1] - vals[-2]) / vals[-2] * 100, 2
                                     )
                                 # 3yr CAGR
-                                if len(vals) >= 4 and vals[-4] and vals[-4] > 0:
-                                    result["revenue_cagr_3y"] = round(
-                                        ((vals[-1] / vals[-4]) ** (1/3) - 1) * 100, 2
-                                    )
+                                if len(vals) >= 4:
+                                    result["revenue_cagr_3y"] = _cagr_pct(vals[-1], vals[-4], 3)
                                 # 5yr CAGR
-                                if len(vals) >= 6 and vals[-6] and vals[-6] > 0:
-                                    result["revenue_cagr_5y"] = round(
-                                        ((vals[-1] / vals[-6]) ** (1/5) - 1) * 100, 2
-                                    )
+                                if len(vals) >= 6:
+                                    result["revenue_cagr_5y"] = _cagr_pct(vals[-1], vals[-6], 5)
                         elif "opm" in row_label:
                             vals = _row_vals(cells)
                             if vals:
                                 result["ebitda_margin"] = vals[-1]
                         elif "eps" in row_label:
                             vals = _row_vals(cells)
-                            if len(vals) >= 4 and vals[-4] and vals[-4] > 0:
-                                result["eps_cagr_3y"] = round(
-                                    ((vals[-1] / vals[-4]) ** (1/3) - 1) * 100, 2
-                                )
-                            if len(vals) >= 6 and vals[-6] and vals[-6] > 0:
-                                result["eps_cagr_5y"] = round(
-                                    ((vals[-1] / vals[-6]) ** (1/5) - 1) * 100, 2
-                                )
+                            if len(vals) >= 4:
+                                result["eps_cagr_3y"] = _cagr_pct(vals[-1], vals[-4], 3)
+                            if len(vals) >= 6:
+                                result["eps_cagr_5y"] = _cagr_pct(vals[-1], vals[-6], 5)
                     if _annual_sales is not None:
                         break
 
@@ -1982,6 +1991,8 @@ def _parse_screener_excel(excel_bytes: bytes, symbol: str) -> dict | None:
         "dividend_payout_history":   [],   # not present in screener.in export
         "promoter_holding_history":  [],   # not present in screener.in export
         "promoter_holding_quarters": [],   # not present in screener.in export
+        "fii_holding_history":       [],   # not present in screener.in export
+        "dii_holding_history":       [],
         "years_available":           n_cols,
     }
 
@@ -2019,6 +2030,8 @@ def get_screener_history(symbol: str) -> dict | None:
           dividend_payout_history  — Dividend payout % series (list[float|None])
           promoter_holding_history — Promoter % quarterly trend (list[float|None])
           promoter_holding_quarters — quarter labels for promoter series (list[str])
+          fii_holding_history      — FII/FPI % per quarter, same quarters (list[float|None])
+          dii_holding_history      — DII % per quarter, same quarters (list[float|None])
           years_available          — int, length of years list
         Returns None on request failure. Never raises.
     """
@@ -2186,6 +2199,8 @@ def get_screener_history(symbol: str) -> dict | None:
         dividend_payout_history: list[Optional[float]] = []
         promoter_holding_history: list[Optional[float]] = []
         promoter_holding_quarters: list[str] = []
+        fii_holding_history: list[Optional[float]] = []   # same quarters as promoter
+        dii_holding_history: list[Optional[float]] = []
 
         # ── Iterate over all section.card elements ────────────────────────────
         for section in soup.select("section.card"):
@@ -2288,13 +2303,16 @@ def get_screener_history(symbol: str) -> dict | None:
                         if not cells:
                             continue
                         label = cells[0].get_text(strip=True).lower()
-                        if "promoter" in label and "pledg" not in label:
-                            data_cells = cells[1:]
-                            values = [_clean_cell(td) for td in data_cells]
+                        values = [_clean_cell(td) for td in cells[1:]]
+                        # Rows read "Promoters +", "FIIs +", "DIIs +", "Government +", "Public +"
+                        if "promoter" in label and "pledg" not in label and not promoter_holding_history:
                             promoter_holding_history = values
                             promoter_holding_quarters = quarters
-                            break
-                    break  # use first table in shareholding section
+                        elif label.startswith(("fii", "fpi")) and not fii_holding_history:
+                            fii_holding_history = values
+                        elif label.startswith("dii") and not dii_holding_history:
+                            dii_holding_history = values
+                    break  # first table = quarterly (the second is yearly)
 
         # ── Align all annual series to the years list ─────────────────────────
         # If some series are shorter than years (e.g. ratios section has fewer
@@ -2331,6 +2349,8 @@ def get_screener_history(symbol: str) -> dict | None:
             "dividend_payout_history":  dividend_payout_history,
             "promoter_holding_history": promoter_holding_history,
             "promoter_holding_quarters": promoter_holding_quarters,
+            "fii_holding_history":      fii_holding_history,
+            "dii_holding_history":      dii_holding_history,
             "years_available":          n,
         }
 

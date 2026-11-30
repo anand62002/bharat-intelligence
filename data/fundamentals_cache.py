@@ -227,10 +227,23 @@ def write_entry(symbol: str, kind: str, payload: dict, existing: Optional[dict] 
         return False
 
 
+# Keys a screener.in payload of this kind must carry. A cached screener row
+# written before a key was added is refetched (once) instead of serving the
+# old shape for the rest of its TTL; if that live fetch fails, the stale-row
+# path still serves it. (2026-11-30: history gained fii/dii_holding_history.)
+REQUIRED_KEYS = {"history": ("fii_holding_history", "dii_holding_history")}
+
+
 def is_fresh(entry: dict, kind: str, symbol: str = "", client=None) -> bool:
-    """Fresh = inside its TTL AND no results reported since it was fetched."""
+    """Fresh = inside its TTL AND no results reported since it was fetched
+    AND (for screener payloads) it has every key in REQUIRED_KEYS."""
     age = _age_days(entry.get("fetched_at"))
     if age is None or age > TTL_DAYS.get(kind, 7):
+        return False
+    payload = entry.get("payload")
+    if isinstance(payload, dict) and payload_source(payload) == "screener_in"             and any(k not in payload for k in REQUIRED_KEYS.get(kind, ())):
+        log.info("fundamentals_cache: %s/%s predates %s — refetching", symbol, kind,
+                 ", ".join(REQUIRED_KEYS[kind]))
         return False
     if client is not None and symbol and _earnings_since(client, symbol, entry.get("fetched_at")):
         log.info("fundamentals_cache: %s/%s invalidated — results reported since fetch",
