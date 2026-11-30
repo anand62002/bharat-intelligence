@@ -292,6 +292,10 @@ Stock analysis/
 │   │                           # No model env vars are set on Railway — these defaults ARE prod.
 │   │                           # Only other model literal allowed: dashboard/api/aria.js ARIA_MODEL
 │   │                           #   (mirrors HAIKU_MODEL; enforced by tests/test_model_ids.py)
+│   ├── nse_mcp.py              # (2026-11-30) NSE's official MCP servers over plain JSON-RPC
+│   │                           #   (no key/cookie; free; informational use; no SLA → always a fallback).
+│   │                           #   call_tool(server, tool, args); index_pes() → index P/E (2nd sector-P/E
+│   │                           #   source after allIndices). Prices are UNADJUSTED — no indicators on them.
 │   ├── run_cache.py            # P7-H: intra-run memoisation for remote fundamentals
 │   │                           # @memoise_run() wraps get_screener_data + get_screener_history
 │   │                           # Per-KEY locking + double-checked reads: fundamental, warren_bot
@@ -668,6 +672,8 @@ npm start          # CRA dev server on port 3000
 - **Discovery `confidence` is a calibrated hit rate, not a score (2026-11-10).** It is the share of past discovery calls in the same signal band that beat the Nifty at 90 days. The raw score (`metadata.signal_score`) still drives selection and position sizing. Never compare `confidence` against the old 65/75 thresholds — those apply to the signal score.
 - **One live discovery call per symbol.** Never insert a second active row for a symbol; never rewrite a call's entry/target/stoploss on re-confirmation (that let stops slide down behind falling stocks).
 - **On-demand analysis runs a trimmed graph.** `POST /api/analyse` calls `run_pipeline(on_demand=True)`, which drops `sector_pe_snapshot`, `save_recs`, `monitor` and `log_run`. Ad-hoc single-symbol runs must never write a `daily_runs` row — it pollutes the run log and skews the P7-F data-quality percentages.
+- **Build Anthropic SDK clients with `data.llm_utils.anthropic_client(key)`, never `anthropic.Anthropic(...)`** (test-enforced). Its response hook records every rejected call on the job run; a "credit balance is too low" rejection turns the run WARNING and raises one CRITICAL `anthropic_credit` alert (26–30 Nov 2026 ran out of credit unnoticed). Raw-HTTP call sites pass the error body to `note_llm_failure()`.
+- **News agents score only recent headlines** (sentiment: 96 h; macro: its window). Google News is queried with `when:Nd` — it ranks by relevance, and stale items had decayed every holding to a flat neutral.
 - **Agent scores always ship with a reason.** `agents/rationale.py` templates a 50–100 word explanation from the agent's own numbers — deliberately no LLM call, so it costs nothing per screened stock and cannot cite a figure the agent didn't produce. Stored as `agent_signals[name].reason`, surfaced to React as `agents[name].detail`.
 - **Discovery price refresh.** `GET /api/discovery` refreshes live prices on every call (same pattern as GET /api/portfolio). `metadata.price` in recommendations is the snapshot at write-time; overwritten on each API response.
 - **Discovery valid_till filter.** Closed calls (re-check sets valid_till to yesterday + `metadata.call_status`) drop out of `/api/discovery` automatically.
