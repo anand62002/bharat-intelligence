@@ -272,7 +272,8 @@ def _claude():
         return None
     try:
         import anthropic
-        return anthropic.Anthropic(api_key=api_key)
+        from data.llm_utils import anthropic_client
+        return anthropic_client(api_key)
     except Exception as exc:
         log.warning("Anthropic client init failed: %s", exc)
         return None

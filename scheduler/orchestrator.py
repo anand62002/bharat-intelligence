@@ -1121,7 +1121,8 @@ async def synthesise_node(state: OrchestratorState) -> dict:
     if ant_key and prompt_template:
         try:
             import anthropic
-            ant_client = anthropic.Anthropic(api_key=ant_key)
+            from data.llm_utils import anthropic_client
+            ant_client = anthropic_client(ant_key)
         except ImportError:
             log.warning("anthropic package not installed — pip install anthropic")
 

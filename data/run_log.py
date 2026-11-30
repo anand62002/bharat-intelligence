@@ -160,6 +160,25 @@ def _error_count(output: dict) -> int:
     return 0
 
 
+CREDIT_ALERT_JOB = "anthropic_credit"
+
+
+def _raise_credit_alert(job: str, usage: Any) -> None:
+    """One CRITICAL portfolio_alerts row per day (deduplicated by title)."""
+    from datetime import date
+    from scheduler.invariants import Breach, raise_alerts
+    client = _supabase_client()
+    if client is None:
+        log.warning("credit alert: no Supabase client — %s ran with Claude out of credit", job)
+        return
+    msg = (f"Claude API credit balance is too low: {usage.failures} call(s) rejected in {job} "
+           f"(first seen). Jobs fall back to templates/keywords until it is topped up at "
+           f"console.anthropic.com → Plans & Billing.")
+    out = raise_alerts(client, [Breach(CREDIT_ALERT_JOB, date.today().isoformat(), "FAILED", msg)])
+    if out.get("errors"):
+        log.warning("credit alert not written: %s", out["errors"])
+
+
 def tracked_job(name: str, *, logs_own_row: bool = False) -> Callable:
     """
     Decorator for worker jobs: one daily_runs row per run, tagged pipeline=<name>.
@@ -199,6 +218,13 @@ def tracked_job(name: str, *, logs_own_row: bool = False) -> Callable:
                 status = "WARNING"
             else:
                 status = "OK"
+
+            # Claude out of credit: the job may "succeed" on its fallbacks, but
+            # it did not do its job. Say so, and raise one CRITICAL alert today.
+            if usage.credit_exhausted:
+                if status == "OK":
+                    status = "WARNING"
+                _raise_credit_alert(name, usage)
 
             if logs_own_row and status != "FAILED":
                 return result

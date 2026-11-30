@@ -503,7 +503,8 @@ async def _call_anthropic_judge(
             )
         try:
             import anthropic as _anthropic  # type: ignore[import]
-            _client = _anthropic.Anthropic(api_key=api_key)
+            from data.llm_utils import anthropic_client
+            _client = anthropic_client(api_key)
         except ImportError:
             raise RuntimeError(
                 f"{judge_name}/{rubric_name}: anthropic package not installed — "

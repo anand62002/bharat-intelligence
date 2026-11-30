@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import logging
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Iterator
@@ -49,6 +50,8 @@ class LLMUsage:
     output_tokens: int = 0
     cache_read_input_tokens: int = 0
     cache_creation_input_tokens: int = 0
+    failures: int = 0                    # Anthropic calls rejected with an HTTP error
+    credit_exhausted: bool = False       # any rejection said the credit balance is too low
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def add(self, usage: Any) -> None:
@@ -76,6 +79,8 @@ class LLMUsage:
             "output_tokens": self.output_tokens,
             "cache_read_input_tokens": self.cache_read_input_tokens,
             "cache_creation_input_tokens": self.cache_creation_input_tokens,
+            "failures": self.failures,
+            "credit_exhausted": self.credit_exhausted,
         }
 
 
@@ -139,3 +144,73 @@ def first_text(resp: Any, default: str = "") -> str:
             return str(text)
 
     return default
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Rejected calls — credit exhaustion in particular (2026-11-30)
+# ─────────────────────────────────────────────────────────────────────────────
+# From 26 to 30 Nov 2026 the account ran out of credit. Every Claude call was
+# rejected with HTTP 400 "Your credit balance is too low", each call site fell
+# back (template narratives, keyword sentiment, …) and every job still logged
+# OK. note_llm_failure() records the rejection on the current job run so
+# tracked_job can mark the run WARNING and raise one CRITICAL alert.
+
+log = logging.getLogger(__name__)
+
+CREDIT_EXHAUSTED_MARKERS = ("credit balance is too low",)
+
+
+def is_credit_exhausted(text: Any) -> bool:
+    return any(m in str(text or "").lower() for m in CREDIT_EXHAUSTED_MARKERS)
+
+
+def note_llm_failure(error: Any) -> bool:
+    """
+    Record one rejected Anthropic call on the current run (or UNATTRIBUTED).
+    `error` is an exception, an HTTP error body, or any text. Returns True when
+    it is a credit-exhaustion error. Never raises.
+    """
+    try:
+        credit = is_credit_exhausted(error)
+        usage = _current.get() or UNATTRIBUTED
+        with usage._lock:
+            usage.failures += 1
+            first = credit and not usage.credit_exhausted
+            usage.credit_exhausted = usage.credit_exhausted or credit
+        if first:
+            log.error("Anthropic API credit exhausted — Claude calls in this run are being "
+                      "rejected; top up at console.anthropic.com → Plans & Billing")
+        return credit
+    except Exception as exc:          # accounting must never break a call site
+        log.warning("note_llm_failure: could not record failure: %s", exc)
+        return False
+
+
+def http_error_body(exc: Any) -> str:
+    """Body of a urllib HTTPError (the message is there, not in str(exc))."""
+    try:
+        return exc.read().decode("utf-8", "replace")
+    except Exception:
+        return str(exc)
+
+
+def _inspect_response(response: Any) -> None:
+    """httpx response hook: record any rejected Messages call."""
+    try:
+        if response.status_code < 400:
+            return
+        response.read()
+        note_llm_failure(response.text)
+    except Exception as exc:
+        log.warning("anthropic response hook failed: %s", exc)
+
+
+def anthropic_client(api_key: str, **kwargs: Any):
+    """
+    anthropic.Anthropic with a response hook that records rejected calls
+    (note_llm_failure). Use this instead of anthropic.Anthropic(...) so a credit
+    outage reaches the job ledger whatever the call site does with the error.
+    """
+    import anthropic
+    http_client = anthropic.DefaultHttpxClient(event_hooks={"response": [_inspect_response]})
+    return anthropic.Anthropic(api_key=api_key, http_client=http_client, **kwargs)

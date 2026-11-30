@@ -29,10 +29,8 @@ agents/market_digest.py::_fetch_market_headlines::0
 agents/market_digest.py::_fetch_market_headlines::1
 agents/portfolio_risk.py::_resolve_yf_symbol::0
 agents/rationale.py::build_rationale::0
-agents/sector_valuation.py::_fetch_nse_all_index_pes::0
 agents/sector_valuation.py::_fetch_yf_constituent_pe::0
 agents/sector_valuation.py::_fetch_yf_constituent_pe::1
-agents/sector_valuation.py::get_sector_regime::0
 agents/sentiment.py::_call_finbert_hf::0
 agents/sentiment.py::analyse::0
 agents/sentiment.py::analyse::1

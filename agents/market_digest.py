@@ -219,7 +219,10 @@ def _call_haiku_digest(prompt: str) -> dict:
         with urlopen(req, timeout=30) as resp:
             body = json.loads(resp.read().decode())
     except HTTPError as exc:
-        raise RuntimeError(f"Haiku API error {exc.code}: {exc.reason}") from exc
+        from data.llm_utils import http_error_body, note_llm_failure
+        body_txt = http_error_body(exc)
+        note_llm_failure(body_txt)
+        raise RuntimeError(f"Haiku API error {exc.code}: {exc.reason} {body_txt[:200]}") from exc
     except URLError as exc:
         raise RuntimeError(f"Haiku network error: {exc.reason}") from exc
 

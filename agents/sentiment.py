@@ -244,7 +244,10 @@ def _call_haiku(headline: str, symbol: str) -> dict:
         with urlopen(req, timeout=15) as resp:
             body = json.loads(resp.read().decode())
     except HTTPError as exc:
-        raise RuntimeError(f"Haiku API error {exc.code}: {exc.reason}") from exc
+        from data.llm_utils import http_error_body, note_llm_failure
+        body_txt = http_error_body(exc)
+        note_llm_failure(body_txt)
+        raise RuntimeError(f"Haiku API error {exc.code}: {exc.reason} {body_txt[:200]}") from exc
     except URLError as exc:
         raise RuntimeError(f"Haiku network error: {exc.reason}") from exc
 
@@ -347,6 +350,13 @@ def _batch_classify_headlines(headlines: list[dict], symbol: str) -> list[dict]:
         raw_text = re.sub(r"^```[a-z]*\n?", "", raw_text)
         raw_text = re.sub(r"\n?```$", "", raw_text).strip()
         items = json.loads(raw_text)
+    except HTTPError as exc:
+        from data.llm_utils import http_error_body, note_llm_failure
+        body_txt = http_error_body(exc)
+        note_llm_failure(body_txt)
+        log.warning("_batch_classify_headlines rejected (HTTP %s: %s) — using keyword fallback",
+                    exc.code, body_txt[:200])
+        return [_fallback_score(h.get("title", "")) for h in headlines]
     except Exception as exc:
         log.warning("_batch_classify_headlines failed (%s) — using keyword fallback", exc)
         return [_fallback_score(h.get("title", "")) for h in headlines]
@@ -1148,6 +1158,10 @@ def analyse(symbol: str) -> dict:
             "rolling_trend":        trend,
             "misinformation_flags": misinfo_flags,
             "haiku_calls_used":     haiku_calls,
+            # haiku | keyword_fallback (Claude call failed) | keyword_only (no API key).
+            # Keyword scoring is much weaker; say so rather than look like a normal run.
+            "classifier":           ("haiku" if haiku_calls else
+                                     "keyword_fallback" if haiku_available else "keyword_only"),
             # Surface FII availability so downstream / dashboard can show context
             "fii_net":              fii_net,
             "fii_available":        fii_available,

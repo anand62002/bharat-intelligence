@@ -237,6 +237,10 @@ def _sentiment(r: dict) -> list[str]:
     if insider and insider != "NEUTRAL":
         out.append(f"Promoter activity reads {str(insider).lower()}.")
 
+    if d.get("classifier") in ("keyword_fallback", "keyword_only"):
+        why = "the Claude call failed" if d["classifier"] == "keyword_fallback" else "no Claude key is set"
+        out.append(f"Headlines were scored by keyword matching only ({why}), so treat this as low confidence.")
+
     if d.get("finbert_used"):
         out.append("Scores blend FinBERT with an LLM classifier on the freshest headlines.")
 

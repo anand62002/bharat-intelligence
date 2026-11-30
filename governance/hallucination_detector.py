@@ -749,7 +749,8 @@ def _llm_reconcile_contradiction(
 
     try:
         import anthropic
-        client_llm = anthropic.Anthropic(api_key=api_key)
+        from data.llm_utils import anthropic_client
+        client_llm = anthropic_client(api_key)
         resp = client_llm.messages.create(
             model=HAIKU_MODEL,
             max_tokens=150,

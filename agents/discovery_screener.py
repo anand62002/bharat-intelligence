@@ -1807,7 +1807,8 @@ def run_discovery(
 
                     _ant_key = os.environ.get("ANTHROPIC_API_KEY", "")
                     if _ant_key:
-                        _ant_client = _anthropic.Anthropic(api_key=_ant_key)
+                        from data.llm_utils import anthropic_client
+                        _ant_client = anthropic_client(_ant_key)
                         # run_discovery() is synchronous — use asyncio.run() to call async validator
                         try:
                             _loop = _asyncio.get_event_loop()

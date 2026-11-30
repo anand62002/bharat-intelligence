@@ -280,7 +280,8 @@ def _llm_normalise_to_ticker(query: str) -> str | None:
         return None
     try:
         import anthropic as _ant
-        client = _ant.Anthropic(api_key=api_key)
+        from data.llm_utils import anthropic_client
+        client = anthropic_client(api_key)
         msg = client.messages.create(
             model=HAIKU_MODEL,
             max_tokens=40,

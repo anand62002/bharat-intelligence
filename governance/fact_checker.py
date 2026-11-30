@@ -115,7 +115,8 @@ def _haiku_client():
         return None
     try:
         import anthropic
-        return anthropic.Anthropic(api_key=key)
+        from data.llm_utils import anthropic_client
+        return anthropic_client(key)
     except ImportError:
         log.warning("anthropic package not installed")
         return None

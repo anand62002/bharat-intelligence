@@ -43,6 +43,7 @@ ALERT_TYPE = "JOB_INVARIANT"
 class Context:
     open_holdings: Optional[int] = None
     live_reviews: Optional[int] = None     # WP-021: live HOLDING_REVIEW rows on the run date
+    sector_pe_rows: Optional[int] = None   # sector_pe_snapshots rows on the run date
 
 
 @dataclass
@@ -100,6 +101,10 @@ def _orchestrator(row: dict, ctx: Context) -> Optional[str]:
             and ctx.live_reviews != ctx.open_holdings:
         return (f"{ctx.live_reviews} live holding reviews for {ctx.open_holdings} open holdings "
                 f"(expected one each)")
+    # The pipeline's first node writes the sector P/E snapshot that discovery's
+    # sector-relative P/E filter and the regime tables read.
+    if ctx.sector_pe_rows == 0:
+        return "no sector_pe_snapshots rows for the day (sector P/E snapshot did not save)"
     return None
 
 
@@ -201,7 +206,28 @@ def _load_context(client, run_date: Optional[date] = None) -> Context:
         ctx.live_reviews = int(n or 0)
     except Exception as exc:
         log.warning("invariants: could not count live holding reviews: %s", exc)
+    try:
+        d = (run_date or date.today()).isoformat()
+        n = (client.table("sector_pe_snapshots").select("id", count="exact")
+             .eq("snapshot_date", d).limit(1).execute().count)
+        ctx.sector_pe_rows = int(n or 0)
+    except Exception as exc:
+        log.warning("invariants: could not count sector P/E snapshots: %s", exc)
     return ctx
+
+
+CREDIT_JOB = "anthropic_credit"
+
+
+def _credit_exhausted_jobs(rows: dict[str, dict]) -> list[str]:
+    """Jobs whose row says Claude rejected calls for lack of credit."""
+    from data.llm_utils import is_credit_exhausted
+    hit = []
+    for job, row in rows.items():
+        d = _details(row)
+        if (d.get("llm_usage") or {}).get("credit_exhausted") or is_credit_exhausted(d.get("errors"))                 or is_credit_exhausted(d.get("error")):
+            hit.append(job)
+    return sorted(hit)
 
 
 def _rows_by_job(client, run_date: date) -> dict[str, dict]:
@@ -262,6 +288,10 @@ def check_invariants(
             msg = f"invariant check raised: {exc}"
         if msg:
             breaches.append(Breach(inv.job, run_date.isoformat(), "OUTPUT", msg))
+    credit = _credit_exhausted_jobs(latest)
+    if credit:
+        breaches.append(Breach(CREDIT_JOB, run_date.isoformat(), "FAILED",
+                               f"Claude API credit balance too low; affected: {', '.join(credit)}"))
     return breaches
 
 

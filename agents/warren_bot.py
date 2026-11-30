@@ -723,7 +723,8 @@ def _generate_commentary(
 
     try:
         import anthropic
-        client = anthropic.Anthropic(api_key=api_key)
+        from data.llm_utils import anthropic_client
+        client = anthropic_client(api_key)
         msg = client.messages.create(
             model=HAIKU_MODEL,
             max_tokens=300,
