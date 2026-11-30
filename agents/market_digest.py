@@ -78,7 +78,7 @@ _MORNING_PROMPT = """\
 You are a concise Indian equity market analyst writing the Morning Brief.
 Today is {today}. Analyse the following {n} headlines from the last 14 hours.
 
-HEADLINES:
+{market_data}HEADLINES:
 {headlines}
 
 Generate ONLY a valid JSON object (no markdown, no commentary, no extra text):
@@ -101,7 +101,7 @@ _CLOSING_PROMPT = """\
 You are a concise Indian equity market analyst writing the Closing Digest.
 Today is {today}. Analyse the following {n} headlines from today's session.
 
-HEADLINES:
+{market_data}HEADLINES:
 {headlines}
 
 Generate ONLY a valid JSON object (no markdown, no commentary, no extra text):
@@ -119,6 +119,71 @@ Generate ONLY a valid JSON object (no markdown, no commentary, no extra text):
 Focus on: today's price action reasons, sector rotation, FII/DII data, earnings reactions.
 Limit key_events to the 4-5 most market-moving items.
 """
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NSE's own market numbers (NSE MCP, data/nse_mcp.py) — 2026-12-01
+# ─────────────────────────────────────────────────────────────────────────────
+# The digest used to be written from headlines alone, so its Nifty/sector
+# figures were whatever the headlines (or the model) said. NSE's own numbers go
+# into the prompt as facts: the closing bell for the CLOSING digest, the
+# previous session's summary for the MORNING brief. Without them (NSE MCP down)
+# the digest is written as before.
+
+def _pct(v) -> str:
+    try:
+        return f"{float(v):+.2f}%"
+    except (TypeError, ValueError):
+        return "?"
+
+
+def _nse_market_facts(digest_type: str) -> list[str]:
+    """Short factual lines from NSE for the prompt; [] when NSE MCP is unavailable."""
+    try:
+        from data.nse_mcp import call_tool
+        if digest_type == "CLOSING":
+            cb = call_tool("cmmkt", "cm_get_closing_bell", {}) or {}
+            hook = cb.get("hook") or {}
+            if not hook.get("last"):
+                return []
+            lines = [f"Nifty 50 {hook['last']:,.2f} ({_pct(hook.get('percChange'))}), "
+                     f"range {hook.get('low', '?')}–{hook.get('high', '?')}, closed near "
+                     f"{hook.get('closedNear', '?')}" + ("" if cb.get("final") else " (session not final)")]
+            board = [f"{x.get('name')} {_pct(x.get('percChange'))}" for x in cb.get("scoreboard") or []]
+            if board:
+                lines.append("; ".join(board))
+            sec = cb.get("sectors") or {}
+            if sec.get("count"):
+                hero, villain = sec.get("hero") or {}, sec.get("villain") or {}
+                lines.append(f"Sectors: {sec.get('rose')} of {sec['count']} rose; best "
+                             f"{hero.get('name')} {_pct(hero.get('percChange'))}, worst "
+                             f"{villain.get('name')} {_pct(villain.get('percChange'))}")
+            return lines
+        mood = call_tool("bhavcopy", "get_market_mood", {"date": date.today().isoformat()}) or {}
+        bench = mood.get("benchmarks") or {}
+        if not bench:
+            return []
+        lines = [f"Previous session ({mood.get('date')}): " + "; ".join(
+            f"{k} {v.get('close'):,.2f} ({_pct(v.get('change_pct'))})" for k, v in bench.items()
+            if isinstance(v, dict) and v.get("close"))]
+        sb, vix = mood.get("stock_breadth") or {}, mood.get("india_vix") or {}
+        if sb.get("stocks"):
+            lines.append(f"Breadth: {sb.get('up')} stocks up, {sb.get('down')} down ({sb.get('reading')})")
+        if vix.get("level"):
+            lines.append(f"India VIX {vix['level']} ({_pct(vix.get('change_1d_pct'))} on the day)")
+        return lines
+    except Exception as exc:
+        log.warning("market_digest: NSE market numbers unavailable (%s) — headlines only", exc)
+        return []
+
+
+def _market_data_block(facts: list[str]) -> str:
+    if not facts:
+        return ""
+    lines = "\n".join(f"- {f}" for f in facts)
+    return ("MARKET DATA (NSE, official — use these for Nifty/index levels, sector moves "
+            "and breadth; never invent a figure that is not here or in a headline):\n"
+            f"{lines}\n\n")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -317,6 +382,7 @@ def generate_digest(digest_type: str = "MORNING") -> dict:
     log.info("market_digest: fetching headlines for %s digest", digest_type)
     headlines = _fetch_market_headlines(hours=hours)
     log.info("market_digest: fetched %d headlines", len(headlines))
+    facts = _nse_market_facts(digest_type)
 
     # Attempt Haiku generation
     haiku_used = False
@@ -330,6 +396,7 @@ def generate_digest(digest_type: str = "MORNING") -> dict:
                 today=today_str,
                 n=min(len(headlines), MAX_PROMPT_HEADLINES),
                 headlines=formatted,
+                market_data=_market_data_block(facts),
             )
             parsed = _call_haiku_digest(prompt)
             haiku_used = True
@@ -370,7 +437,9 @@ def generate_digest(digest_type: str = "MORNING") -> dict:
         "digest_date":      today_str,
         "headline_count":   len(headlines),
         "market_mood":      mood,
-        "summary":          str(parsed.get("summary") or "")[:2000],
+        "summary":          str(parsed.get("summary") or "")[:2000]
+                            if haiku_used or not facts
+                            else (" ".join(facts) + ". " + str(parsed.get("summary") or ""))[:2000],
         "key_events":       key_events[:8],
         "top_themes":       top_themes[:6],
         "sectors_in_focus": sectors[:6],
@@ -381,6 +450,7 @@ def generate_digest(digest_type: str = "MORNING") -> dict:
         ],
         "generated_at":     datetime.now(timezone.utc).isoformat(),
         "source":           "claude_haiku" if haiku_used else "keyword_fallback",
+        "market_data":      facts,          # NSE figures given to the model (not stored)
     }
     return digest
 

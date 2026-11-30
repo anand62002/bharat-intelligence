@@ -91,6 +91,11 @@ Stock analysis/
 │   ├── mgmt_quality.py         # Management quality scoring (5 dims, non-blocking, runs alongside warren_bot)
 │   ├── valuation_scenarios.py  # Bull/base/bear DCF scenarios + sensitivity tornado
 │   ├── regime_detector.py      # Market regime classification (5 indicators) → market_regime table
+│   │                           # Breadth = NSE advance share over 10 sessions (get_market_breadth, ≥55 %
+│   │                           #   advance / ≤45 % decline); the Midcap-50 proxy is the fallback — its
+│   │                           #   yfinance series was too short, so breadth read MIXED on every day to
+│   │                           #   30 Nov 2026. NSE's previous-session Nifty/VIX close is appended when
+│   │                           #   yfinance's history stops short (it ended at 27 Nov on 30 Nov evening).
 │   │                           # Runs 05:45 IST, before the 06:00 orchestrator. Regime weight multipliers are OFF
 │   │                           #   (data/decision_config.py REGIME_MULTIPLIERS_ENABLED=False, ADR-003); logged only
 │   ├── earnings_guard.py       # Pre-earnings risk guard — blocks new entries near binary earnings events
@@ -141,6 +146,8 @@ Stock analysis/
 │   │                           # Keyword fallback when no ANTHROPIC_API_KEY
 │   │                           # Stores in market_digests table (upsert on digest_type+digest_date)
 │   │                           # VALID_MOODS: BULLISH|BEARISH|NEUTRAL|VOLATILE|MIXED
+│   │                           # Prompt carries NSE's figures (closing bell / previous-session summary via
+│   │                           #   NSE MCP); the keyword fallback states them; absent when NSE MCP is down.
 │   ├── warren_bot.py           # Long-term business quality (Buffett+Jhunjhunwala)
 │   ├── position_sizer.py       # P3-A: 4-tier Kelly position sizing (FULL 5%/HALF 2.5%/QUARTER 1.25%/AVOID 0%)
 │   ├── paper_portfolio.py      # P5-B: Paper portfolio simulation — auto-follows BUY signals, tracks P&L vs Nifty 50

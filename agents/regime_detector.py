@@ -260,6 +260,80 @@ def _breadth_state(nifty_hist: pd.DataFrame | None, midcap_hist: pd.DataFrame | 
         return "MIXED", raw
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# NSE's own numbers (NSE MCP, data/nse_mcp.py) — 2026-12-01
+# ─────────────────────────────────────────────────────────────────────────────
+# Breadth used to be a proxy (Midcap 100 vs Nifty 50, 20 days). NSE publishes
+# the real thing — advances and declines across ~3,800 stocks per session — so
+# breadth is now the share of advancing stocks over the last 10 sessions, with
+# the proxy kept as the fallback and reported alongside. yfinance can leave the
+# latest session's index close NaN well into the next morning (seen for stocks
+# on 30 Nov 2026); the previous session's Nifty and VIX closes are appended
+# from NSE when yfinance's history stops short. (Not the midcap series: it is
+# Midcap 50 and NSE's day summary carries Midcap 100 — and that series now only
+# feeds the fallback proxy.)
+
+BREADTH_SESSIONS        = 10
+BREADTH_MIN_SESSIONS    = 6
+BREADTH_ADVANCE_SHARE   = 0.55    # ≥ 55 % of moving stocks advanced → broad advance
+BREADTH_DECLINE_SHARE   = 0.45    # ≤ 45 % → broad decline
+_MOOD_NIFTY = "Nifty 50"
+
+
+def _nse_market_mood(run_date: date) -> dict:
+    """NSE's day summary for the latest session on or before run_date; {} on failure."""
+    try:
+        from data.nse_mcp import call_tool
+        return call_tool("bhavcopy", "get_market_mood", {"date": run_date.isoformat()}) or {}
+    except Exception as exc:
+        log.warning("regime: NSE market mood unavailable (%s) — yfinance only", exc)
+        return {}
+
+
+def _append_session(hist: pd.DataFrame | None, day: str | None, close) -> pd.DataFrame | None:
+    """Add NSE's close for `day` when yfinance's history ends before it."""
+    try:
+        close = float(close)
+    except (TypeError, ValueError):
+        return hist
+    if hist is None or not day or hist.index[-1].date().isoformat() >= day:
+        return hist
+    idx = pd.DatetimeIndex([pd.Timestamp(day)], tz=hist.index.tz)
+    row = pd.DataFrame({c: [close if c in ("Open", "High", "Low", "Close") else 0.0]
+                        for c in hist.columns}, index=idx)
+    log.info("regime: added %s close %.2f from NSE (yfinance ended %s)",
+             day, close, hist.index[-1].date())
+    return pd.concat([hist, row])
+
+
+def _official_breadth(session_dates: list[str]) -> tuple[str, dict] | None:
+    """Advance share over the given sessions from NSE (None when too few answer)."""
+    from data.nse_mcp import call_tool, NSEMCPError
+    adv = dec = 0
+    used: list[str] = []
+    for d in session_dates[-BREADTH_SESSIONS:]:
+        try:
+            b = call_tool("bhavcopy", "get_market_breadth", {"date": d}) or {}
+        except NSEMCPError as exc:
+            log.warning("regime: NSE breadth for %s unavailable: %s", d, exc)
+            continue
+        if b.get("date") != d:          # holiday → NSE answered for another day
+            continue
+        adv += int(b.get("advances") or 0)
+        dec += int(b.get("declines") or 0)
+        used.append(d)
+    if len(used) < BREADTH_MIN_SESSIONS or adv + dec == 0:
+        return None
+    share = adv / (adv + dec)
+    raw = {"source": "nse_breadth", "sessions": len(used), "from": used[0], "to": used[-1],
+           "advances": adv, "declines": dec, "advance_share": round(share, 3)}
+    if share >= BREADTH_ADVANCE_SHARE:
+        return "BROAD_ADVANCE", raw
+    if share <= BREADTH_DECLINE_SHARE:
+        return "BROAD_DECLINE", raw
+    return "MIXED", raw
+
+
 def _momentum_state(hist: pd.DataFrame | None) -> tuple[str, dict]:
     """
     NIFTY 50 RSI (14-day).
@@ -445,11 +519,26 @@ def detect_regime(run_date: date | None = None, dry_run: bool = False) -> dict:
     vix_hist    = _fetch_ohlcv(VIX_SYMBOL)
     midcap_hist = _fetch_ohlcv(MIDCAP_SYMBOL)
 
+    # NSE's previous-session closes fill any session yfinance has not published
+    mood = _nse_market_mood(run_date)
+    mood_day = mood.get("date")
+    bench = mood.get("benchmarks") or {}
+    nifty_hist = _append_session(nifty_hist, mood_day, (bench.get(_MOOD_NIFTY) or {}).get("close"))
+    vix_hist = _append_session(vix_hist, mood_day, (mood.get("india_vix") or {}).get("level"))
+
     # ── Compute five indicators ───────────────────────────────────────────────
     nifty_trend,   raw_nifty    = _nifty_trend(nifty_hist)
     vix_label,     raw_vix      = _vix_state(vix_hist)
     fii_label,     raw_fii      = _fii_trend()
-    breadth_label, raw_breadth  = _breadth_state(nifty_hist, midcap_hist)
+    proxy_label, raw_proxy = _breadth_state(nifty_hist, midcap_hist)
+    official = None
+    if nifty_hist is not None and len(nifty_hist) >= BREADTH_MIN_SESSIONS:
+        official = _official_breadth([d.date().isoformat() for d in nifty_hist.index[-BREADTH_SESSIONS:]])
+    if official:
+        breadth_label, raw_breadth = official
+        raw_breadth = {**raw_breadth, "midcap_proxy": {"state": proxy_label, **raw_proxy}}
+    else:
+        breadth_label, raw_breadth = proxy_label, {**raw_proxy, "source": "midcap_relative_proxy"}
     momentum_label,raw_momentum = _momentum_state(nifty_hist)
 
     log.info(
