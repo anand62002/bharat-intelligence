@@ -207,6 +207,13 @@ def resolve_yf(symbol: str) -> Optional[str]:
         4. Clean spaces and special formatting
         5. Ensure .NS suffix present → return as-is
     """
+    # Indices (^NSEI, ^INDIAVIX) and FX/futures (USDINR=X, GC=F) are yfinance
+    # tickers already. Adding ".NS" made get_ohlcv("^NSEI") return nothing, so
+    # every candidate-ledger row since 2026-11-16 was saved without its Nifty
+    # level (the labeller has had to refetch it per run date).
+    if symbol.startswith("^") or "=" in symbol:
+        return symbol
+
     b = _base(symbol)
 
     # Explicit exclusion
