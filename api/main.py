@@ -646,6 +646,9 @@ def _transform_holding(row: dict) -> dict:
     return {
         "id":               row["id"],
         "symbol":           row["symbol"],
+        # Resolved yfinance ticker (written by POST/GET /api/portfolio). The
+        # dashboard matches recs (".NS"/".BO") to holdings through it.
+        "yfSymbol":         row.get("yf_symbol"),
         "name":             row.get("name") or row["symbol"],
         "sector":           row.get("sector") or "—",
         "qty":              int(row.get("qty") or 0),
