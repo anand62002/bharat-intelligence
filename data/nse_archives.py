@@ -1,0 +1,355 @@
+"""
+data/nse_archives.py — stock-level institutional activity from NSE's archive files.
+
+Why this exists
+---------------
+The institutional agent scored every holding from MARKET-wide FII/DII flows:
+the NSE bulk-deal API it used for stock-level data is blocked from servers and
+its yfinance fallback reports ~0 % institutional ownership for Indian stocks,
+so on 2026-11-30 all 24 holdings scored 85 STRONG_BUY from the same number.
+Daily FII flows per stock are not published anywhere. What NSE does publish,
+without a session cookie, on nsearchives.nseindia.com:
+
+  content/equities/bulk.csv               bulk deals, named clients — LATEST DAY ONLY
+  content/equities/block.csv              block deals, named clients — latest day only
+  products/content/sec_bhavdata_full_DDMMYYYY.csv
+                                          delivery qty / % for every stock — any date
+
+ingest_day() loads them into bulk_block_deals and stock_delivery_daily (worker
+job nse_archives, 18:45 IST). Bulk/block history starts the day the job first
+runs; delivery can be backfilled (backfill_delivery / --backfill-delivery N).
+
+Most bulk-deal rows are HFT/prop desks buying and selling the same stock the
+same day. classify_client() tags them PROP, and a client that both bought and
+sold a symbol that day is marked round_trip — neither counts as institutional
+accumulation. classify_client is keyword-based (client_name is stored, so rows
+can be reclassified when the rules improve).
+
+Tables: db/migrations/create_nse_archive_tables.sql (owner applies).
+CLI:
+    python -m data.nse_archives --dry-run                 # fetch + parse, no writes
+    python -m data.nse_archives                           # load today
+    python -m data.nse_archives --backfill-delivery 365   # delivery history
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import logging
+import os
+import re
+import sys
+import time
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+log = logging.getLogger(__name__)
+
+BASE = "https://nsearchives.nseindia.com"
+BULK_URL = f"{BASE}/content/equities/bulk.csv"
+BLOCK_URL = f"{BASE}/content/equities/block.csv"
+DELIVERY_URL = BASE + "/products/content/sec_bhavdata_full_{ddmmyyyy}.csv"
+_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            "Accept": "text/csv,*/*"}
+TIMEOUT_S = 30
+DELIVERY_SERIES = {"EQ", "BE", "BZ", "SM", "ST"}     # equities incl. trade-to-trade and SME
+BATCH_SIZE = 500
+MIGRATION = "db/migrations/create_nse_archive_tables.sql"
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+class ArchiveNotPublished(RuntimeError):
+    """NSE returned 404 — the file for that date does not exist (holiday, or not yet out)."""
+
+
+# ── fetching ─────────────────────────────────────────────────────────────────
+
+def fetch_text(url: str, timeout: float = TIMEOUT_S) -> str:
+    """GET an archive file. Raises ArchiveNotPublished on 404, RuntimeError otherwise."""
+    from data.source_health import record
+    started = time.monotonic()
+    try:
+        with urlopen(Request(url, headers=_HEADERS), timeout=timeout) as resp:
+            raw = resp.read()
+    except HTTPError as exc:
+        ms = (time.monotonic() - started) * 1000
+        if exc.code == 404:
+            record("nse_archives", True, latency_ms=ms)        # reachable; file just not there
+            raise ArchiveNotPublished(url) from exc
+        record("nse_archives", False, f"HTTP {exc.code} {url}", ms)
+        raise RuntimeError(f"NSE archive HTTP {exc.code}: {url}") from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        record("nse_archives", False, f"{exc} {url}", (time.monotonic() - started) * 1000)
+        raise RuntimeError(f"NSE archive unreachable ({exc}): {url}") from exc
+    text = raw.decode("utf-8", "replace")
+    if text.lstrip().lower().startswith("<!doctype") or text.lstrip().startswith("<html"):
+        record("nse_archives", False, f"HTML instead of CSV {url}", (time.monotonic() - started) * 1000)
+        raise RuntimeError(f"NSE archive returned an HTML page, not CSV: {url}")
+    record("nse_archives", True, latency_ms=(time.monotonic() - started) * 1000)
+    return text
+
+
+# ── client classification ────────────────────────────────────────────────────
+
+def _rx(*words: str) -> re.Pattern:
+    return re.compile(r"\b(?:" + "|".join(words) + r")\b", re.I)
+
+
+_MF = _rx(r"MUTUAL FUND", r"MF", r"ASSET MANAGEMENT", r"AMC", r"TRUSTEE COMPANY")
+_INSURANCE = _rx(r"INSURANCE", r"ASSURANCE", r"LIFE INSURANCE CORPORATION")
+# HFT / proprietary desks that dominate bulk-deal files with same-day round trips.
+_PROP = _rx(r"QE SECURITIES", r"MICROCURVES", r"JUNOMONETA", r"HRTI", r"ALPHAGREP",
+            r"GRAVITON", r"IRAGE", r"J4S FINANCIAL", r"QICAP", r"NK SECURITIES",
+            r"TOWER RESEARCH", r"JUMP TRADING", r"SILVERLEAF", r"PACE STOCK", r"ARIHANT CAPITAL",
+            r"SHARE INDIA", r"DOLAT", r"MANSI SHARE", r"MATHISYS", r"PRUDENT BROKING",
+            r"IMC INDIA", r"CLT RESEARCH", r"MUSIGMA")
+# Foreign portfolio investors: legal forms and domiciles used almost only by FPIs,
+# plus the global houses that appear in NSE deal files.
+_FII = _rx(r"PTE\.?", r"LLC", r"PLC", r"SICAV", r"SCSP", r"L\.?P\.?", r"MAURITIUS", r"SINGAPORE",
+           r"CAYMAN", r"LUXEMBOURG", r"IRELAND", r"MORGAN STANLEY", r"GOLDMAN SACHS",
+           r"SOCIETE GENERALE", r"BNP PARIBAS", r"CITIGROUP GLOBAL", r"J\.?P\.? ?MORGAN",
+           r"NOMURA", r"MERRILL LYNCH", r"BOFA SECURITIES", r"UBS", r"CLSA", r"VANGUARD",
+           r"BLACKROCK", r"ISHARES", r"FIDELITY", r"NORGES BANK", r"GOVERNMENT OF SINGAPORE",
+           r"ABU DHABI", r"INVESTMENT AUTHORITY", r"COPTHALL", r"ELARA INDIA OPPORTUNITIES",
+           r"ASIA[- ]PACIFIC", r"EMERGING MARKETS?")
+_BANK = _rx(r"BANK")
+
+
+def classify_client(name: str) -> str:
+    """FII | MF | INSURANCE | BANK | PROP | OTHER (first match wins, in that order of trust)."""
+    n = name or ""
+    if _MF.search(n):
+        return "MF"
+    if _INSURANCE.search(n):
+        return "INSURANCE"
+    if _PROP.search(n) or "(PROP)" in n.upper():
+        return "PROP"
+    if _FII.search(n):
+        return "FII"
+    if _BANK.search(n):
+        return "BANK"
+    return "OTHER"
+
+
+# ── parsing ──────────────────────────────────────────────────────────────────
+
+def _num(v: Any) -> Optional[float]:
+    s = str(v or "").replace(",", "").strip()
+    if s in ("", "-"):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _date(v: str) -> Optional[str]:
+    for fmt in ("%d-%b-%Y", "%d-%B-%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(v.strip().title(), fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def parse_deals(text: str, kind: str) -> list[dict]:
+    """Rows of bulk.csv / block.csv → bulk_block_deals dicts (round_trip marked)."""
+    rows: list[dict] = []
+    for r in csv.DictReader(io.StringIO(text)):
+        r = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items()}
+        price_key = next((k for k in r if k.startswith("trade price")), None)
+        qty, price = _num(r.get("quantity traded")), _num(r.get(price_key) if price_key else None)
+        side = r.get("buy/sell", "").upper()
+        d = _date(r.get("date", ""))
+        if not (d and r.get("symbol") and r.get("client name") and qty and price
+                and side in ("BUY", "SELL")):
+            continue
+        rows.append({
+            "deal_date": d, "kind": kind, "symbol": r["symbol"].upper(),
+            "security_name": r.get("security name") or None,
+            "client_name": r["client name"], "client_type": classify_client(r["client name"]),
+            "side": side, "quantity": int(qty), "price": price,
+            "value_cr": round(qty * price / 1e7, 4), "round_trip": False,
+        })
+    sides: dict[tuple, set] = {}
+    for x in rows:
+        sides.setdefault((x["deal_date"], x["symbol"], x["client_name"]), set()).add(x["side"])
+    for x in rows:
+        x["round_trip"] = sides[(x["deal_date"], x["symbol"], x["client_name"])] == {"BUY", "SELL"}
+    # NSE files can repeat an identical line; keep one per unique key
+    seen, out = set(), []
+    for x in rows:
+        k = (x["deal_date"], x["kind"], x["symbol"], x["client_name"], x["side"], x["quantity"], x["price"])
+        if k not in seen:
+            seen.add(k)
+            out.append(x)
+    return out
+
+
+def parse_delivery(text: str) -> list[dict]:
+    """sec_bhavdata_full → stock_delivery_daily dicts for equity series."""
+    out = []
+    for r in csv.DictReader(io.StringIO(text)):
+        r = {(k or "").strip().upper(): (v or "").strip() for k, v in r.items()}
+        series = r.get("SERIES", "")
+        d = _date(r.get("DATE1", ""))
+        if series not in DELIVERY_SERIES or not d or not r.get("SYMBOL"):
+            continue
+        traded, deliv = _num(r.get("TTL_TRD_QNTY")), _num(r.get("DELIV_QTY"))
+        out.append({
+            "trade_date": d, "symbol": r["SYMBOL"].upper(), "series": series,
+            "close": _num(r.get("CLOSE_PRICE")),
+            "traded_qty": int(traded) if traded is not None else None,
+            "deliv_qty": int(deliv) if deliv is not None else None,
+            "deliv_pct": _num(r.get("DELIV_PER")),
+            "turnover_lacs": _num(r.get("TURNOVER_LACS")),
+        })
+    return out
+
+
+# ── storing ──────────────────────────────────────────────────────────────────
+
+def _missing_table(exc: Exception) -> bool:
+    s = str(exc)
+    return "PGRST205" in s or ("relation" in s and "does not exist" in s)
+
+
+def _upsert(client, table: str, rows: list[dict], on_conflict: str) -> int:
+    n = 0
+    for i in range(0, len(rows), BATCH_SIZE):
+        chunk = rows[i:i + BATCH_SIZE]
+        try:
+            client.table(table).upsert(chunk, on_conflict=on_conflict).execute()
+        except Exception as exc:
+            if _missing_table(exc):
+                raise RuntimeError(f"table {table} does not exist — apply {MIGRATION}") from exc
+            raise
+        n += len(chunk)
+    return n
+
+
+def _get_client():
+    from data.candidate_ledger import get_client
+    return get_client()
+
+
+def ist_today() -> date:
+    return datetime.now(IST).date()
+
+
+def ingest_day(client=None, day: Optional[date] = None, dry_run: bool = False) -> dict:
+    """
+    Load the latest bulk/block deals and the day's delivery file.
+    Returns a summary dict; problems are listed in "errors" (never raises).
+    A missing delivery file (404) on a weekend/holiday is not an error.
+    """
+    day = day or ist_today()
+    out: dict = {"day": day.isoformat(), "deals": 0, "deals_by_type": {}, "deal_dates": [],
+                 "delivery_rows": 0, "errors": [], "notes": []}
+    if client is None and not dry_run:
+        client = _get_client()
+        if client is None:
+            out["errors"].append("no Supabase client")
+            return out
+
+    deals: list[dict] = []
+    for kind, url in (("BULK", BULK_URL), ("BLOCK", BLOCK_URL)):
+        try:
+            deals += parse_deals(fetch_text(url), kind)
+        except ArchiveNotPublished:
+            out["notes"].append(f"{kind.lower()}.csv not published")
+        except Exception as exc:
+            out["errors"].append(f"{kind.lower()} deals: {exc}")
+            log.warning("nse_archives: %s deals failed: %s", kind, exc)
+    out["deal_dates"] = sorted({d["deal_date"] for d in deals})
+    by_type: dict[str, int] = {}
+    for d in deals:
+        by_type[d["client_type"]] = by_type.get(d["client_type"], 0) + 1
+    out["deals_by_type"] = by_type
+    if deals and not dry_run:
+        try:
+            out["deals"] = _upsert(client, "bulk_block_deals", deals,
+                                   "deal_date,kind,symbol,client_name,side,quantity,price")
+        except Exception as exc:
+            out["errors"].append(f"store deals: {exc}")
+            log.warning("nse_archives: storing deals failed: %s", exc)
+    elif dry_run:
+        out["deals"] = len(deals)
+
+    try:
+        rows = parse_delivery(fetch_text(DELIVERY_URL.format(ddmmyyyy=day.strftime("%d%m%Y"))))
+        if not rows:
+            out["errors"].append(f"delivery file for {day} had no equity rows")
+        elif dry_run:
+            out["delivery_rows"] = len(rows)
+        else:
+            out["delivery_rows"] = _upsert(client, "stock_delivery_daily", rows,
+                                           "trade_date,symbol,series")
+    except ArchiveNotPublished:
+        msg = f"delivery file for {day} not published"
+        (out["notes"] if day.weekday() >= 5 else out["errors"]).append(msg)
+        if day.weekday() < 5:
+            log.warning("nse_archives: %s (holiday, or not yet out)", msg)
+    except Exception as exc:
+        out["errors"].append(f"delivery: {exc}")
+        log.warning("nse_archives: delivery failed: %s", exc)
+
+    out["count"] = out["deals"] + out["delivery_rows"]
+    log.info("nse_archives %s: deals=%d %s delivery_rows=%d errors=%d%s", day, out["deals"],
+             by_type, out["delivery_rows"], len(out["errors"]), " [DRY RUN]" if dry_run else "")
+    return out
+
+
+def backfill_delivery(days: int, client=None, end: Optional[date] = None,
+                      dry_run: bool = False, pause_s: float = 0.5) -> dict:
+    """Delivery files for the last `days` calendar days (weekends skipped, 404s counted)."""
+    end = end or ist_today()
+    if client is None and not dry_run:
+        client = _get_client()
+    out = {"files": 0, "rows": 0, "not_published": 0, "errors": []}
+    for i in range(days, -1, -1):
+        d = end - timedelta(days=i)
+        if d.weekday() >= 5:
+            continue
+        try:
+            rows = parse_delivery(fetch_text(DELIVERY_URL.format(ddmmyyyy=d.strftime("%d%m%Y"))))
+            out["files"] += 1
+            out["rows"] += len(rows) if dry_run else _upsert(
+                client, "stock_delivery_daily", rows, "trade_date,symbol,series")
+        except ArchiveNotPublished:
+            out["not_published"] += 1
+        except Exception as exc:
+            out["errors"].append(f"{d}: {exc}")
+            log.warning("nse_archives backfill %s: %s", d, exc)
+            if "does not exist" in str(exc):
+                break
+        time.sleep(pause_s)
+    log.info("nse_archives backfill: %s", out)
+    return out
+
+
+def _main(argv: Optional[list[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("--dry-run", action="store_true", help="fetch and parse only; write nothing")
+    ap.add_argument("--date", help="YYYY-MM-DD for the delivery file (default: today IST)")
+    ap.add_argument("--backfill-delivery", type=int, metavar="DAYS")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    if a.backfill_delivery:
+        r = backfill_delivery(a.backfill_delivery, dry_run=a.dry_run)
+    else:
+        r = ingest_day(day=date.fromisoformat(a.date) if a.date else None, dry_run=a.dry_run)
+    print(r)
+    return 1 if r.get("errors") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main())

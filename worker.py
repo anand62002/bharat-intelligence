@@ -434,6 +434,20 @@ def job_forward_poller() -> dict:
     return {"count": result.get("live_updated", 0), **result}
 
 
+@tracked_job("nse_archives")
+def job_nse_archives() -> dict:
+    """
+    18:45 IST, Mon–Fri — load NSE's archive files: the day's bulk/block deals
+    (named clients, tagged FII/MF/INSURANCE/BANK/PROP/OTHER) and delivery % for
+    every stock. Stock-level institutional activity for the institutional agent;
+    no session cookie needed (data/nse_archives.py).
+    """
+    log.info("-" * 50)
+    log.info("  JOB START: NSE archives (bulk/block deals + delivery) 18:45 IST")
+    from data.nse_archives import ingest_day
+    return ingest_day()
+
+
 @tracked_job("discovery_rescorer")
 def job_discovery_rescorer() -> dict:
     """
@@ -968,6 +982,17 @@ def build_scheduler():
         name="Dynamic Target & Stoploss Updater (17:00 IST)",
         max_instances=1,
         coalesce=True,
+    )
+
+    # ── NSE archive files — after NSE publishes the day's files (~18:00) ─────
+    scheduler.add_job(
+        job_nse_archives,
+        CronTrigger(day_of_week="mon-fri", hour=18, minute=45, timezone=IST),
+        id="nse_archives",
+        name="NSE archives: bulk/block deals + delivery (18:45 IST)",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
     )
 
     # ── Outcome tracker — after market close ─────────────────────────────────

@@ -110,4 +110,13 @@ CONTRACT: dict[str, set[str]] = {
         "features", "agent_signals", "signal_score", "gate_score", "data_quality",
         "tier", "rec_id", "feature_version", "labelled_at",
     } | _horizon_cols((30, 90), ("price", "nifty", "alpha")),
+    # 2026-11-30 — written by data/nse_archives.py (db/migrations/create_nse_archive_tables.sql).
+    "bulk_block_deals": {
+        "deal_date", "kind", "symbol", "security_name", "client_name", "client_type",
+        "side", "quantity", "price", "value_cr", "round_trip",
+    },
+    "stock_delivery_daily": {
+        "trade_date", "symbol", "series", "close", "traded_qty", "deliv_qty",
+        "deliv_pct", "turnover_lacs",
+    },
 }

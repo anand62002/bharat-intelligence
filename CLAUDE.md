@@ -223,7 +223,8 @@ Stock analysis/
 │   #    16:45 — discovery re-check (agents/discovery_rescorer.py)
 │   #    12:30 — multibagger screen (P8-E); 16:50 — long-horizon book; Sun 08:00 — multibagger review
 │   #    17:00 — target updater (P7-A, stoploss ratchet + target extension + laggard review)
-│   #    18:30 — outcome tracker (t+90/180/365 resolution + sentiment validation)
+│   #    18:45 (Mon–Fri) — NSE archives: bulk/block deals + delivery % (data/nse_archives.py)
+#    18:30 — outcome tracker (t+90/180/365 resolution + sentiment validation)
 │   #    07:45 (Sunday) — weekly health audit (scripts/weekly_audit.py)
 │   #    07:45 (1st of month) — historical backtest (agents/backtester.py)
 │
@@ -292,6 +293,12 @@ Stock analysis/
 │   │                           # No model env vars are set on Railway — these defaults ARE prod.
 │   │                           # Only other model literal allowed: dashboard/api/aria.js ARIA_MODEL
 │   │                           #   (mirrors HAIKU_MODEL; enforced by tests/test_model_ids.py)
+│   ├── nse_archives.py         # (2026-11-30) NSE archive files, no cookie: bulk.csv/block.csv (named
+│   │                           #   clients, LATEST DAY only) + sec_bhavdata_full_DDMMYYYY (delivery %, any
+│   │                           #   date) → bulk_block_deals / stock_delivery_daily. classify_client():
+│   │                           #   FII|MF|INSURANCE|BANK|PROP|OTHER; round_trip = same client bought AND sold
+│   │                           #   (HFT churn, ~half the bulk rows). Job 18:45 IST Mon–Fri.
+│   │                           #   CLI: python -m data.nse_archives [--dry-run] [--backfill-delivery N]
 │   ├── nse_mcp.py              # (2026-11-30) NSE's official MCP servers over plain JSON-RPC
 │   │                           #   (no key/cookie; free; informational use; no SLA → always a fallback).
 │   │                           #   call_tool(server, tool, args); index_pes() → index P/E (2nd sector-P/E
@@ -391,6 +398,8 @@ Stock analysis/
 | `paper_portfolio_snapshots` | P5-B daily portfolio P&L | `snapshot_date (unique), total_invested, total_current_value, unrealized_pnl, realized_pnl, total_pnl, total_pnl_pct, open_positions, closed_positions, nifty_value, nifty_return_pct, alpha_pct` |
 | `long_horizon_picks` | P8-E multibagger picks | `symbol, pick_date, score, components (jsonb), thesis, entry_price, market_cap_cr, nifty_entry, status (ACTIVE/THESIS_BROKEN/EXITED), status_reason, price/nifty/alpha_t180/t365/t730` — one ACTIVE per symbol (partial unique index) |
 | `long_horizon_positions` | P8-E paper positions | `pick_id, symbol, entry_price, quantity, allocation_inr, tier (BASE/CONVICTION), peak_price, stop_price, status, exit_reason (HARD_STOP/TRAILING_STOP/THESIS_BROKEN), realized_pnl_pct, alpha_pct` |
+| `bulk_block_deals` | NSE bulk/block deals (2026-11-30) | `deal_date, kind (BULK/BLOCK), symbol, client_name, client_type (FII/MF/INSURANCE/BANK/PROP/OTHER), side, quantity, price, value_cr, round_trip` — history from first job run only |
+| `stock_delivery_daily` | NSE delivery % per stock per day | `trade_date, symbol, series, close, traded_qty, deliv_qty, deliv_pct, turnover_lacs` — PK (trade_date, symbol, series); backfillable |
 | `market_digests` | P6-C daily market briefs | `id (UUID PK), digest_type (MORNING/CLOSING), digest_date (DATE), headline_count, top_themes (jsonb), summary, key_events (jsonb), market_mood, nifty_signal, sectors_in_focus (jsonb), raw_headlines (jsonb), created_at` — unique on (digest_type, digest_date) |
 
 > **All migrations applied ✅** (warren_bot_cache, sector_pe_snapshots, discovery_runs, symbol_resolutions, add_yf_symbol_danger_sources, enhancement_proposals, recommendation_outcomes, market_regime, earnings_calendar, portfolio_risk_snapshots, backtest_results, create_paper_portfolio, p5d_live_performance_columns, create_market_digests, allow_suppressed_action)

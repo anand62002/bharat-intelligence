@@ -145,6 +145,13 @@ def _discovery_rescorer(row: dict, ctx: Context) -> Optional[str]:
     return None
 
 
+def _nse_archives(row: dict, ctx: Context) -> Optional[str]:
+    out = _output(row)
+    if not (_num(out.get("delivery_rows")) or 0):
+        return f"no delivery rows stored (errors: {out.get('errors')})"
+    return None
+
+
 def _target_updater(row: dict, ctx: Context) -> Optional[str]:
     n = _num(_output(row).get("total_holdings"))
     if ctx.open_holdings and not n:
@@ -163,6 +170,8 @@ INVARIANTS: list[Invariant] = [
               "live discovery calls re-checked"),
     Invariant("outcome_tracker", "daily", lambda row, ctx: None, "ran (zero due is normal)"),
     Invariant("target_updater", "trading", _target_updater, "every open holding reviewed"),
+    Invariant("nse_archives", "trading", _nse_archives,
+              "the day's NSE delivery file stored (bulk/block deals when published)"),
 ]
 
 

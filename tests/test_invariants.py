@@ -33,6 +33,8 @@ def healthy_rows() -> list[dict]:
         {"pipeline": "outcome_tracker", "status": "OK", "details": {"output": {"tracked": 0}}},
         {"pipeline": "target_updater", "status": "OK",
          "details": {"output": {"total_holdings": 24}}},
+        {"pipeline": "nse_archives", "status": "OK",
+         "details": {"output": {"deals": 190, "delivery_rows": 3480}}},
     ]
 
 
