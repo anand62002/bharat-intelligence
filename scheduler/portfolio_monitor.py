@@ -9,8 +9,10 @@ Per-holding logic
 ─────────────────
   • Fetch current price via yfinance; update portfolio_holdings.current_price
   • CRITICAL DANGER detection  → severity='CRITICAL', alert_type='CRITICAL_DANGER'
-      Trigger:  latest rec for symbol has danger_drop_pct >= 70
-                AND danger_confidence >= 65
+      Trigger:  the holding's live HOLDING_REVIEW rec (06:00 pipeline) has
+                danger_drop_pct >= 70 AND danger_confidence >= 65
+                (thresholds: data/decision_config.py CRITICAL_DANGER_*;
+                 the portfolio_holdings.danger_* columns are NOT read — nothing writes them)
       Also check: FII sold > ₹500 Cr in last 5 sessions
                   AND regulatory/negative news detected in RSS headlines
   • STOPLOSS_PROXIMITY alert    → severity='DANGER',  <10% above stoploss_price
@@ -63,8 +65,10 @@ logging.basicConfig(
 log = logging.getLogger("portfolio_monitor")
 
 # ── Thresholds ────────────────────────────────────────────────────────────────
-_CRITICAL_DANGER_DROP_PCT   = 70.0   # danger_drop_pct >= this → CRITICAL DANGER
-_CRITICAL_DANGER_CONF       = 65.0   # danger_confidence >= this (AND condition)
+from data.decision_config import (  # noqa: E402  (single home of these thresholds)
+    CRITICAL_DANGER_CONF as _CRITICAL_DANGER_CONF,
+    CRITICAL_DANGER_DROP_PCT as _CRITICAL_DANGER_DROP_PCT,
+)
 _FII_SELL_THRESHOLD_CR      = -500.0 # net FII < -500 Cr over 5 sessions
 _STOPLOSS_PROXIMITY_PCT     = 10.0   # price within 10% above stoploss
 _TARGET_PROXIMITY_PCT       = 12.0   # price within 12% below target
@@ -766,29 +770,51 @@ def _build_telegram_message(
 # Per-holding analysis
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _load_live_reviews(client) -> dict[str, dict]:
+    """
+    Live HOLDING_REVIEW rows (one per holding, saved by the 06:00 pipeline),
+    keyed by base ticker. Empty dict on any failure — the danger check then
+    sees zeros and stays quiet, which is logged.
+    """
+    if not client:
+        return {}
+    from scheduler.decision import KIND_HOLDING_REVIEW, REVIEW_DANGER_COLUMNS, live_reviews_by_ticker
+    try:
+        rows = (client.table("recommendations")
+                .select(REVIEW_DANGER_COLUMNS)
+                .eq("metadata->>kind", KIND_HOLDING_REVIEW)
+                .gte("valid_till", datetime.now(timezone.utc).date().isoformat())
+                .order("created_at", desc=True)
+                .execute().data or [])
+    except Exception as exc:
+        log.warning("Live holding reviews fetch failed — danger check sees no data: %s", exc)
+        return {}
+    return live_reviews_by_ticker(rows)
+
+
 def _analyse_holding(
     holding:     dict,
     client,
     fii_5session: float,
     dry_run:     bool = False,
+    reviews:     Optional[dict] = None,
 ) -> dict:
     """
     Run all alert checks for a single holding.
 
+    `reviews` is _load_live_reviews() output (base ticker → live HOLDING_REVIEW
+    row); the CRITICAL DANGER check reads its danger values from there.
+
     Returns a summary dict:
         {symbol, holding_id, current_price, pnl_pct, alerts_created: list[str]}
     """
+    from scheduler.decision import holding_danger, review_for_holding
+
     holding_id = holding["id"]
     symbol     = holding["symbol"]
     avg_buy    = float(holding.get("avg_buy") or 0)
     stoploss   = float(holding.get("stoploss_price") or 0) or None
     target     = float(holding.get("target_price") or 0) or None
-
-    # Danger fields stored on the holding (synced from latest rec)
-    h_danger_drop = float(holding.get("danger_drop_pct") or 0)
-    h_danger_conf = float(holding.get("danger_confidence") or 0)
-    h_danger_trig = holding.get("danger_trigger") or ""
-    h_danger_win  = holding.get("danger_window")
 
     alerts_created: list[str] = []
 
@@ -812,31 +838,21 @@ def _analyse_holding(
         symbol, price, avg_buy, pnl_pct,
     )
 
-    # ── 2. Fetch latest recommendation for this symbol ───────────────────────
-    # NOTE: only select columns that exist in the recommendations table.
-    # danger_drop_pct / danger_confidence / danger_trigger / danger_window live
-    # on portfolio_holdings, NOT on recommendations — querying them causes HTTP 400.
-    latest_rec: dict = {}
-    try:
-        resp = (
-            client.table("recommendations")
-            .select("action, target, stoploss")
-            .eq("symbol", symbol)
-            .order("created_at", desc=True)
-            .limit(1)
-            .execute()
-        )
-        if resp.data:
-            latest_rec = resp.data[0]
-    except Exception as exc:
-        log.warning("[%s] latest rec fetch failed: %s", symbol, exc)
-
-    # Effective danger values — sourced entirely from portfolio_holdings row
-    # (written there by the orchestrator after each agent run).
-    eff_danger_drop = h_danger_drop
-    eff_danger_conf = h_danger_conf
-    eff_danger_trig = h_danger_trig or "Multi-agent danger signal"
-    eff_danger_win  = h_danger_win
+    # ── 2. Danger values from the holding's live HOLDING_REVIEW ──────────────
+    # The 06:00 pipeline saves danger_drop_pct / danger_confidence on each
+    # holding's HOLDING_REVIEW row in `recommendations` (WP-021), with the
+    # fundamental agent's danger triggers in its metadata. That row is the only
+    # source: the portfolio_holdings.danger_* columns are never written by any
+    # code (all null in production, 2026-11-30), so reading them — as this did
+    # until then — meant the alert below could never fire.
+    review = review_for_holding(holding, reviews or {})
+    if review is None:
+        log.info("[%s] no live holding review — danger check skipped", symbol)
+    danger = holding_danger(review)
+    eff_danger_drop = danger["drop_pct"]
+    eff_danger_conf = danger["confidence"]
+    eff_danger_trig = danger["trigger"] or "Multi-agent danger signal"
+    eff_danger_win  = None   # no producer emits a time window
 
     # ── 3. CRITICAL DANGER alert ─────────────────────────────────────────────
     is_critical = (
@@ -1078,6 +1094,10 @@ def run(dry_run: bool = False) -> dict:
     fii_5session = _fii_net_5session(client) if client else 0.0
     log.info("FII net 5-session: Rs %.0f Cr", fii_5session)
 
+    # ── Live holding reviews once (danger source for every holding) ───────────
+    reviews = _load_live_reviews(client)
+    log.info("Live holding reviews: %d for %d holding(s)", len(reviews), len(holdings))
+
     # ── Dry run header ────────────────────────────────────────────────────────
     if dry_run:
         print("\n" + "-" * 65)
@@ -1098,6 +1118,7 @@ def run(dry_run: bool = False) -> dict:
                 client       = client,
                 fii_5session = fii_5session,
                 dry_run      = dry_run,
+                reviews      = reviews,
             )
             if result["current_price"] is not None:
                 prices_updated += 1

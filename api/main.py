@@ -629,10 +629,13 @@ def _fmt_inr(val: float | int | None) -> str:
 
 
 def _transform_holding(row: dict) -> dict:
-    """portfolio_holdings DB row → React holding shape."""
-    danger_sources = row.get("danger_sources") or []
-    if isinstance(danger_sources, str):
-        danger_sources = [danger_sources]
+    """portfolio_holdings DB row → React holding shape.
+
+    Danger fields come from row["_danger"] (the live HOLDING_REVIEW, injected by
+    get_portfolio). The portfolio_holdings.danger_* columns are deliberately NOT
+    read: nothing writes them, so they were null for every holding.
+    """
+    danger = row.get("_danger") or {}
 
     status_map = {"OPEN": "holding", "CLOSED": "exited", "PARTIAL": "partial"}
     db_status  = (row.get("status") or "OPEN").upper()
@@ -657,11 +660,11 @@ def _transform_holding(row: dict) -> dict:
         "targetPrice":      float(row.get("target_price") or 0),
         "stoplossPrice":    float(row.get("stoploss_price") or 0),
         "status":           status_map.get(db_status, "holding"),
-        "dangerDropPct":    float(row.get("danger_drop_pct") or 0),
-        "dangerConfidence": float(row.get("danger_confidence") or 0),
-        "dangerTrigger":    row.get("danger_trigger"),
-        "dangerWindow":     str(row.get("danger_window") or ""),
-        "dangerSources":    danger_sources,
+        "dangerDropPct":    float(danger.get("drop_pct") or 0),
+        "dangerConfidence": float(danger.get("confidence") or 0),
+        "dangerTrigger":    danger.get("trigger"),
+        "dangerWindow":     "",      # no producer emits a window
+        "dangerSources":    list(danger.get("sources") or []),
         "earningsAlert":    row.get("_earnings_alert"),  # injected by get_portfolio
         # P7-A: dynamic target tracking
         "originalTarget":        float(orig_target) if orig_target is not None else None,
@@ -1368,31 +1371,34 @@ async def get_portfolio(
         log.warning("exit signal enrichment skipped: %s", exc)
 
     # ── Live holdings review (WP-021, ADR-007): the 06:00 pipeline's answer ────
+    # The review is also the ONLY source of a holding's danger values
+    # (scheduler/decision.py::holding_danger) — portfolio_holdings.danger_* is never written.
     try:
         if _supabase and rows:
+            from scheduler.decision import (REVIEW_DANGER_COLUMNS, holding_danger,
+                                            live_reviews_by_ticker, review_for_holding)
             live = (_supabase.table("recommendations")
-                    .select("symbol,created_at,metadata")
+                    .select(REVIEW_DANGER_COLUMNS)
                     .eq("metadata->>kind", "HOLDING_REVIEW")
                     .gte("valid_till", str(date.today()))
                     .order("created_at", desc=True)
                     .execute().data or [])
-            by_base: dict[str, dict] = {}
-            for rv in live:
-                by_base.setdefault(_base_ticker(rv.get("symbol")), rv)
+            by_base = live_reviews_by_ticker(live)
             for r in rows:
-                rv = (by_base.get(_base_ticker(r.get("yf_symbol")))
-                      or by_base.get(_base_ticker(r.get("symbol"))))
+                rv = review_for_holding(r, by_base)
                 if rv:
                     m = rv.get("metadata") or {}
                     r["_review"] = {"action": m.get("review_action"), "thesis": m.get("thesis_status"),
                                     "reason": m.get("review_reason"),
                                     "date": str(rv.get("created_at") or "")[:10]}
+                    r["_danger"] = holding_danger(rv)
     except Exception as exc:
         log.warning("holdings review enrichment skipped: %s", exc)
 
+    from data.decision_config import is_critical_danger
     holdings = [_transform_holding(r) for r in rows]
     # Critical danger holdings first
-    holdings.sort(key=lambda h: 0 if (h["dangerDropPct"] >= 70 and h["dangerConfidence"] >= 65) else 1)
+    holdings.sort(key=lambda h: 0 if is_critical_danger(h["dangerDropPct"], h["dangerConfidence"]) else 1)
     return holdings
 
 

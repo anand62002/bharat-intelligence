@@ -27,6 +27,8 @@ back to its legacy fixed table, LEGACY_DISCOVERY_WEIGHTS).
 """
 from __future__ import annotations
 
+from typing import Any
+
 # The seven scored agents that feed the composite (warren_bot / mgmt_quality are
 # advisory and not part of the composite).
 AGENT_NAMES: tuple[str, ...] = (
@@ -110,6 +112,25 @@ COMPOSITE_BANDS: list[tuple[float, float]] = [
 # First run date on the equal-weight composite (WP-003 merged). Calibration ignores
 # older outcomes: their composite_score is on the accuracy-weighted scale.
 EQUAL_WEIGHTS_SINCE: str = "2026-11-15"
+
+# CRITICAL DANGER on a holding (scheduler/portfolio_monitor.py alert + Telegram,
+# GET /api/portfolio sort, dashboard isCriticalDanger — the JS mirrors these two
+# numbers). Both must hold. Read from the holding's live HOLDING_REVIEW row
+# (recommendations.danger_drop_pct / danger_confidence, 0–100), never from the
+# portfolio_holdings.danger_* columns, which nothing writes.
+# NOTE: agents/fundamental.py _DANGER_DROP tops out at 55 % ("CRITICAL"), so a
+# 70 % drop cannot be produced today — the alert is dormant until this or that changes.
+CRITICAL_DANGER_DROP_PCT: float = 70.0
+CRITICAL_DANGER_CONF: float = 65.0
+
+
+def is_critical_danger(drop_pct: Any, confidence: Any) -> bool:
+    try:
+        return (float(drop_pct or 0) >= CRITICAL_DANGER_DROP_PCT
+                and float(confidence or 0) >= CRITICAL_DANGER_CONF)
+    except (TypeError, ValueError):
+        return False
+
 
 UPSIDE_CAP_PCT: float = 100.0         # same cap discovery applies (_UPSIDE_CAP)
 DECISION_HORIZON_DAYS: int = 90       # the only horizon with outcome data (CALL_HORIZON_DAYS)
