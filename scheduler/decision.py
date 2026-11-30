@@ -404,3 +404,61 @@ def review_holding(
         "price": _f(h.get("current_price")),
         "fair_value": _f(fair_value),
     }
+
+
+# ── Holding danger: the live HOLDING_REVIEW is the only source ───────────────
+# portfolio_holdings.danger_drop_pct / danger_confidence / danger_trigger /
+# danger_window / danger_sources exist but NOTHING writes them (all null in
+# production, checked 2026-11-30), so the CRITICAL DANGER alert and the dashboard
+# danger card could never fire. The 06:00 pipeline already saves danger on each
+# holding's HOLDING_REVIEW row; portfolio_monitor and GET /api/portfolio read it here.
+
+REVIEW_DANGER_COLUMNS = "symbol,created_at,danger_drop_pct,danger_confidence,metadata"
+
+
+def fundamental_danger(agent_results: Optional[dict]) -> dict:
+    """The fundamental agent's danger level + triggers, for a review's metadata."""
+    fund = (agent_results or {}).get("fundamental") or {}
+    d = ((fund.get("detail") or {}).get("danger") or {}) if isinstance(fund.get("detail"), dict) else {}
+    triggers = d.get("triggers") if isinstance(d.get("triggers"), list) else []
+    return {"danger_level": d.get("level"), "danger_triggers": [str(t) for t in triggers]}
+
+
+def _base_ticker(sym: Any) -> str:
+    return str(sym or "").strip().upper().replace(".NS", "").replace(".BO", "")
+
+
+def live_reviews_by_ticker(rows: list[dict]) -> dict[str, dict]:
+    """Newest live review per base ticker (rows ordered newest first, or not)."""
+    out: dict[str, dict] = {}
+    for r in sorted(rows or [], key=lambda r: str(r.get("created_at") or ""), reverse=True):
+        out.setdefault(_base_ticker(r.get("symbol")), r)
+    return out
+
+
+def review_for_holding(holding: dict, by_ticker: dict[str, dict]) -> Optional[dict]:
+    return (by_ticker.get(_base_ticker(holding.get("yf_symbol")))
+            or by_ticker.get(_base_ticker(holding.get("symbol"))))
+
+
+def holding_danger(review: Optional[dict]) -> dict:
+    """
+    Danger for one holding from its live review row. No review → zeros (no alert).
+    drop_pct / confidence are on the 0–100 scale the recommendations columns use.
+    """
+    if not review:
+        return {"drop_pct": 0.0, "confidence": 0.0, "trigger": None, "level": None,
+                "sources": [], "review_date": None, "critical": False}
+    meta = review.get("metadata") or {}
+    drop = _f(review.get("danger_drop_pct")) or 0.0
+    conf = _f(review.get("danger_confidence")) or 0.0
+    triggers = [t for t in (meta.get("danger_triggers") or []) if t]
+    level = meta.get("danger_level")
+    trigger = None
+    if triggers:
+        trigger = (f"Fundamental danger {level}: " if level else "") + ", ".join(
+            t.replace("_", " ") for t in triggers)
+    return {"drop_pct": drop, "confidence": conf, "trigger": trigger, "level": level,
+            "sources": [f"Holding review {str(review.get('created_at') or '')[:10]}"],
+            "review_date": str(review.get("created_at") or "")[:10] or None,
+            "critical": dc.is_critical_danger(drop, conf)}

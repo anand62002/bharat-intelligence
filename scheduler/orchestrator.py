@@ -1849,7 +1849,13 @@ def _to_holding_review(rec: dict, holding: dict, agent_results: Optional[dict]) 
     review = review_holding(holding, agent_results, wb.get("intrinsic_value_per_share"),
                             price=_current_price(agent_results or {}) or basis.get("price"),
                             rule_action=basis.get("rule_action") or rec.get("action"))
-    return _review_fields(rec, holding, review)
+    out = _review_fields(rec, holding, review)
+    # danger_drop_pct / danger_confidence stay as top-level columns on the review row;
+    # the trigger text rides in metadata. portfolio_monitor and GET /api/portfolio
+    # read all three from here (scheduler/decision.py::holding_danger).
+    from scheduler.decision import fundamental_danger
+    out["review_meta"].update(fundamental_danger(agent_results))
+    return out
 
 
 def _minimal_review_rec(holding: dict) -> dict:

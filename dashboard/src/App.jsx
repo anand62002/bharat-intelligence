@@ -89,7 +89,9 @@ const ariaText = (data) =>
 
 // ─── CRITICAL THRESHOLDS ─────────────────────────────────────────────────────
 // Discovery: flag if upsidePct >= 100 AND upsideConfidence >= 70
-// Portfolio danger: flag if dangerDropPct >= 70 AND dangerConfidence >= 65 within 2-3 months
+// Portfolio danger: flag if dangerDropPct >= 55 AND dangerConfidence >= 65 — mirrors
+// data/decision_config.py CRITICAL_DANGER_*; values come from the holding's live
+// HOLDING_REVIEW (api/main.py get_portfolio), not the portfolio_holdings.danger_* columns
 // CRITICAL is decided server-side (calibrated hit rate ≥60% AND ≥40% upside) —
 // `confidence` is now a historical hit rate, so a client-side 75% threshold
 // would never fire and would contradict the tier the backend assigned.
@@ -118,7 +120,7 @@ const hitRateTitle = (s) =>
     : `Share of past discovery calls in this signal band that beat the Nifty 50 at 90 days`
       + (s.calibrationN ? ` (n=${s.calibrationN}).` : ".")
       + (s.signalScore != null ? ` Raw signal score: ${Math.round(s.signalScore)}.` : "");
-const isCriticalDanger    = (h) => h.dangerDropPct >= 70 && h.dangerConfidence >= 65;
+const isCriticalDanger    = (h) => h.dangerDropPct >= 55 && h.dangerConfidence >= 65;
 
 // LIVE_PRICES removed — optimistic portfolio adds now use avgBuy as the temporary
 // price until the backend returns the live yfinance-refreshed value.
@@ -421,7 +423,7 @@ const computePortfolioAlerts = (portfolio) => {
       alerts.unshift({
         id:`danger-${h.id}`, symbol:h.symbol, severity:"critical_danger",
         type:"critical_danger",
-        title:`🚨 CRITICAL DANGER — ${h.symbol} predicted -${h.dangerDropPct}% in ${h.dangerWindow}`,
+        title:`🚨 CRITICAL DANGER — ${h.symbol} predicted -${h.dangerDropPct}%${h.dangerWindow?` in ${h.dangerWindow}`:""}`,
         detail:h.dangerTrigger,
         action:`EXIT RECOMMENDED — Governance confidence: ${h.dangerConfidence}%. Review immediately.`,
         portfolioId:h.id,
