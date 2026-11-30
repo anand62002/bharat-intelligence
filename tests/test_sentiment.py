@@ -6,6 +6,7 @@ Run from project root:
     pytest tests/test_sentiment.py -v
 """
 
+from datetime import datetime, timezone
 import json
 import os
 import sys
@@ -49,13 +50,18 @@ VALID_SIGNALS = {
 }
 
 
+# Headlines must be recent: the agent drops anything older than
+# NEWS_MAX_AGE_HOURS (stale news used to be decayed to a flat neutral).
+RECENT = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
 def _make_headlines(n: int = 5, source: str = "ET Markets",
                     prefix: str = "Reliance Q3 results") -> list[dict]:
     return [
         {
             "title": f"{prefix} headline {i}",
             "source": source,
-            "published": "2024-01-15",
+            "published": RECENT,
             "url": f"https://economictimes.indiatimes.com/article-{i}",
         }
         for i in range(n)
@@ -643,7 +649,7 @@ class TestAnalyseDangerScenario:
                 "title": f"SEBI probe into stock manipulation case {i}",
                 "source": "Economic Times",
                 "url": "https://economictimes.indiatimes.com/a",
-                "published": "2024-01-15",
+                "published": RECENT,
             }
             for i in range(6)
         ]
@@ -662,7 +668,7 @@ class TestAnalyseDangerScenario:
                 "title": f"SEBI enforcement action fraud probe {i}",
                 "source": "Business Standard",
                 "url": "https://business-standard.com/a",
-                "published": "2024-01-15",
+                "published": RECENT,
             }
             for i in range(5)
         ]
@@ -717,7 +723,7 @@ class TestAnalyseMisinformation:
                 "title": "Reliance Industries major acquisition deal announced",
                 "source": "FakeBlog",
                 "url": "https://fakeblog.xyz/a",
-                "published": "2024-01-15",
+                "published": RECENT,
             }
         ] * 4   # 4 identical from same domain
         result = _run_analyse(rss_headlines=headlines)
@@ -728,7 +734,7 @@ class TestAnalyseMisinformation:
     def test_no_misinfo_for_clean_headlines(self):
         clean = [
             {"title": f"Unique headline about stock {i}", "source": f"source{i}",
-             "url": f"https://site{i}.com/a", "published": "2024-01-15"}
+             "url": f"https://site{i}.com/a", "published": RECENT}
             for i in range(5)
         ]
         result = _run_analyse(rss_headlines=clean)
@@ -739,8 +745,8 @@ class TestAnalyseDeduplication:
     def test_duplicate_titles_deduplicated(self):
         """Same headline from RSS and NewsAPI must only be scored once."""
         dup_title = "TCS beats Q3 estimates with strong margins"
-        rss = [{"title": dup_title, "source": "ET", "published": "2024-01-15", "url": ""}]
-        news = [{"title": dup_title, "source": "NewsAPI", "published": "2024-01-15", "url": ""}]
+        rss = [{"title": dup_title, "source": "ET", "published": RECENT, "url": ""}]
+        news = [{"title": dup_title, "source": "NewsAPI", "published": RECENT, "url": ""}]
         result = _run_analyse(rss_headlines=rss, newsapi_articles=news)
         headlines_analysed = result["detail"]["headlines_analysed"]
         assert headlines_analysed == 1

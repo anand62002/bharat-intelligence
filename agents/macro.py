@@ -11,7 +11,7 @@ import logging
 import os
 import re
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote_plus, urlencode
@@ -279,8 +279,11 @@ def _fetch_india_macro_news(hours: int = 36) -> list[dict]:
 
     google_tmpl = (
         "https://news.google.com/rss/search"
-        "?q={query}&hl=en-IN&gl=IN&ceid=IN:en"
+        "?q={query}+when:2d&hl=en-IN&gl=IN&ceid=IN:en"
     )
+    # Google News ranks by relevance, not date: without this cut-off last
+    # year's "budget" / "tax cut" headlines were keyword-scored as today's shock.
+    rss_cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
 
     for query in _MACRO_NEWS_QUERIES:
         url = google_tmpl.format(query=quote_plus(query))
@@ -288,19 +291,22 @@ def _fetch_india_macro_news(hours: int = 36) -> list[dict]:
             feed = feedparser.parse(url)
             if feed.bozo and not feed.entries:
                 continue
-            for entry in feed.entries[:8]:          # max 8 per query term
+            kept = 0
+            for entry in feed.entries:
+                if kept >= 8:                       # max 8 per query term
+                    break
                 title = (entry.get("title") or "").strip()
                 if not title or title in seen_titles:
                     continue
-                seen_titles.add(title)
                 published = entry.get("published", "")
-                try:
-                    if entry.get("published_parsed"):
-                        published = str(
-                            datetime(*entry.published_parsed[:6]).date()
-                        )
-                except Exception:
-                    pass
+                parsed = entry.get("published_parsed")
+                if parsed:
+                    pub_dt = datetime(*parsed[:6], tzinfo=timezone.utc)
+                    if pub_dt < rss_cutoff:
+                        continue
+                    published = pub_dt.strftime("%Y-%m-%d %H:%M")
+                seen_titles.add(title)
+                kept += 1
                 results.append({
                     "title":     title,
                     "source":    "Google News",
@@ -314,7 +320,6 @@ def _fetch_india_macro_news(hours: int = 36) -> list[dict]:
     newsapi_key = os.environ.get("NEWSAPI_KEY") or os.environ.get("NEWS_API_KEY")
     if newsapi_key:
         try:
-            from datetime import timezone
             from urllib.request import Request, urlopen
             from_dt = (
                 datetime.now(timezone.utc) - timedelta(hours=hours)

@@ -801,9 +801,11 @@ _RSS_FEEDS = [
 ]
 
 # Google News RSS — dynamic per symbol; always returns symbol-specific headlines
+# "when:7d" — without it Google News ranks by relevance and returns items months
+# or years old; the sentiment agent then decayed every one of them to neutral.
 _GOOGLE_NEWS_RSS_TMPL = (
     "https://news.google.com/rss/search"
-    "?q={keyword}+NSE+stock+India"
+    "?q={keyword}+NSE+stock+India+when:7d"
     "&hl=en-IN&gl=IN&ceid=IN:en"
 )
 
@@ -811,7 +813,7 @@ _GOOGLE_NEWS_RSS_TMPL = (
 # Templates for Google News Hindi and direct Hindi feeds (keyword-filtered).
 _HINDI_GOOGLE_NEWS_TMPL = (
     "https://news.google.com/rss/search"
-    "?q={keyword}+%E0%A4%B6%E0%A5%87%E0%A4%AF%E0%A4%B0"   # "शेयर" (share/stock)
+    "?q={keyword}+%E0%A4%B6%E0%A5%87%E0%A4%AF%E0%A4%B0+when:7d"   # "शेयर" (share/stock), last 7 days
     "&hl=hi-IN&gl=IN&ceid=IN:hi"
 )
 _HINDI_STATIC_FEEDS = [
@@ -866,12 +868,7 @@ def get_rss_headlines(symbol: str) -> list | None:
                 ):
                     continue
 
-                published = entry.get("published", "")
-                try:
-                    if entry.get("published_parsed"):
-                        published = str(datetime(*entry.published_parsed[:6]).date())
-                except Exception:
-                    pass
+                published = _entry_published(entry)
 
                 results.append({
                     "title":     title,
@@ -885,6 +882,23 @@ def get_rss_headlines(symbol: str) -> list | None:
     if not any_feed_ok:
         return None
     return results
+
+
+def _entry_published(entry) -> str:
+    """
+    A feed entry's publication time as "YYYY-MM-DD HH:MM" in UTC.
+
+    feedparser's published_parsed is a UTC struct_time. This used to keep only
+    the date, so a headline from 23:00 looked 23 hours older than it was, and
+    the sentiment agent's 2–48 h decay half-lives treated it as stale.
+    Falls back to the raw string when the feed gives no parsable date.
+    """
+    try:
+        if entry.get("published_parsed"):
+            return datetime(*entry.get("published_parsed")[:6]).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        pass
+    return entry.get("published", "") or ""
 
 
 def get_hindi_headlines(symbol: str) -> list[dict]:
@@ -923,12 +937,7 @@ def get_hindi_headlines(symbol: str) -> list[dict]:
                 is_google = "Google" in source_name
                 if not is_google and keyword.lower() not in title.lower():
                     continue
-                published = entry.get("published", "")
-                try:
-                    if entry.get("published_parsed"):
-                        published = str(datetime(*entry.published_parsed[:6]).date())
-                except Exception:
-                    pass
+                published = _entry_published(entry)
                 results.append({
                     "title_hindi": title,
                     "source":      source_name,

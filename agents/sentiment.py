@@ -186,7 +186,8 @@ def _fetch_newsapi(symbol: str, hours: int = 48) -> list[dict]:
         results.append({
             "title": title,
             "source": src,
-            "published": (art.get("publishedAt") or "")[:10],
+            # keep the time: the decay half-lives are hours, not days
+            "published": (art.get("publishedAt") or "")[:16].replace("T", " "),
             "url": art.get("url") or "",
         })
     return results
@@ -384,6 +385,46 @@ def _batch_classify_headlines(headlines: list[dict], symbol: str) -> list[dict]:
 # ──────────────────────────────────────────────────────────────────────────────
 # D-3: Temporal decay
 # ──────────────────────────────────────────────────────────────────────────────
+
+# Headlines older than this are dropped before scoring. The longest decay
+# half-life is 48 h (REGULATORY_SHOCK), so at 96 h even that keeps 25 % weight;
+# anything older contributes nothing but noise.
+NEWS_MAX_AGE_HOURS = 96
+
+
+def _headline_age_hours(headline: dict) -> Optional[float]:
+    """Age in hours from "YYYY-MM-DD[ HH:MM]" (UTC), or None when unknown."""
+    pub_str = (headline.get("published") or "").strip()
+    try:
+        if len(pub_str) >= 16:
+            pub_dt = datetime.strptime(pub_str[:16], "%Y-%m-%d %H:%M")
+        elif len(pub_str) >= 10:
+            pub_dt = datetime.strptime(pub_str[:10], "%Y-%m-%d")
+        else:
+            return None
+    except ValueError:
+        return None
+    age = (datetime.now(timezone.utc) - pub_dt.replace(tzinfo=timezone.utc)).total_seconds() / 3600.0
+    return max(0.0, age)
+
+
+def _drop_stale_headlines(headlines: list[dict],
+                          max_age_hours: float = NEWS_MAX_AGE_HOURS) -> tuple[list[dict], int]:
+    """
+    Keep headlines published within max_age_hours, plus undated ones (their
+    age is unknown, and _temporal_weight already gives them full weight).
+    A date-only stamp is read as midnight UTC, so it gets a 24 h allowance
+    rather than being dropped for a missing time of day.
+    """
+    kept: list[dict] = []
+    for h in headlines:
+        age = _headline_age_hours(h)
+        pub = (h.get("published") or "").strip()
+        limit = max_age_hours + (24 if 10 <= len(pub) < 16 else 0)
+        if age is None or age <= limit:
+            kept.append(h)
+    return kept, len(headlines) - len(kept)
+
 
 def _temporal_weight(headline: dict, event_class: str = "UNKNOWN") -> float:
     """
@@ -859,6 +900,27 @@ def analyse(symbol: str) -> dict:
             seen_titles.add(t)
             unique_headlines.append(h)
 
+    # Drop stale news. Google News returned items weeks or years old; each one
+    # decayed to a weight of ~0, so every holding scored a flat 50 NEUTRAL
+    # while the rationale said "read 84 recent headlines". Old news is not a
+    # signal; say so instead of averaging it to neutral.
+    unique_headlines, stale_dropped = _drop_stale_headlines(unique_headlines)
+    if stale_dropped:
+        log.info("sentiment(%s): ignored %d headlines older than %dh",
+                 symbol, stale_dropped, NEWS_MAX_AGE_HOURS)
+    if not unique_headlines:
+        return {
+            "signal": "NO_DATA",
+            "score": 50,
+            "detail": {"error": f"No headlines for {symbol} in the last "
+                                f"{NEWS_MAX_AGE_HOURS}h ({stale_dropped} older ones ignored)",
+                       "stale_headlines_dropped": stale_dropped},
+            "danger_signals": [],
+            "data_sources": list(dict.fromkeys(data_sources)),
+            "agent_name": AGENT_NAME,
+            "dominant_event_class": None,
+        }
+
     # ── 2b. P6-D-5: spaCy NER entity-centric filtering ──────────────────────
     # Removes headlines that mention the symbol text but refer to a *different*
     # entity (e.g. "Reliance Jio tariff hike" ≠ RELIANCE.NS earnings news).
@@ -1065,6 +1127,7 @@ def analyse(symbol: str) -> dict:
         "score":  round(avg_score),
         "detail": {
             "headlines_analysed": len(scored),
+            "stale_headlines_dropped": stale_dropped,
             "avg_score":          avg_score,
             "sentiment_breakdown": {
                 "bullish":  breakdown.get("bullish", 0),
