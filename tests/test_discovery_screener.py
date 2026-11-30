@@ -1067,7 +1067,7 @@ class TestRunDiscovery:
         # prescreen always passes
         monkeypatch.setattr(
             "agents.discovery_screener.prescreen",
-            lambda sym, fii_data=None, features=None: (passes, ["RSI ok", "PE ok", "EMA200 ok", "Revenue ok"]),
+            lambda sym, fii_data=None, features=None, inst_signal=None: (passes, ["RSI ok", "PE ok", "EMA200 ok", "Revenue ok"]),
         )
         # portfolio: empty
         monkeypatch.setattr(

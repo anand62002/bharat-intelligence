@@ -136,7 +136,7 @@ def discovery_env(monkeypatch):
     passing = set(universe[:5])
     client = FakeClient()
 
-    def fake_prescreen(sym, fii_data=None, features=None):
+    def fake_prescreen(sym, fii_data=None, features=None, inst_signal=None):
         ok = sym in passing
         if features is not None:
             features.update(price=100.0, rsi=50.0, passed=ok, filters_passed=4 if ok else 1)

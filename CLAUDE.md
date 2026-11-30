@@ -518,7 +518,7 @@ Results cached in `_symbol_cache` dict for process lifetime.
 
 ### Pipeline
 1. Load full NSE EQ universe → exclude portfolio holdings → take today's 200-symbol slice
-2. Pre-screen **all 200** (no early break) — fast filters: RSI 40–65, PE<50 or revGrowth>30%, FII buying, revGrowth>15%, price>EMA200
+2. Pre-screen **all 200** (no early break) — ≥ 4 of: RSI 40–65, sector-relative PE, institutional holding ≥ 5 %, revGrowth>15%, price>EMA200, Trendlyne DVM ≥ 45 (when the session is set), and **Filter 7 — institutions accumulating** (2026-12-01): 20-day delivery % ≥ 3 pts above its 90-day level with price up and ≥ ₹1 Cr/day turnover, or net FII/MF/insurance/bank bulk-block buying in 30 days (round trips excluded). Read from our own tables in ~25 queries per slice (`_load_institutional_signals`); fires for ~5–9 of 200 per day
 3. Run full 7-agent analysis on up to 25 symbols that passed pre-screen
 4. Classify CRITICAL (upside≥40%, raw signal≥75, data_quality != ESTIMATED, ≥2 bullish agents — P0-E/BF-16 consensus gate — **and calibrated hit rate ≥60%**) or STANDARD (upside≥20%, signal≥65). Upside is capped at 100% first. CRITICAL candidates failing any gate are demoted to STANDARD rather than discarded.
 5. Derive `metadata.catalysts` (= `screen_triggers`) and `metadata.risks` (any agent voting SELL/AVOID + illiquidity flag) from data already computed in step 3 — no extra calls (`_derive_catalysts_and_risks()`, added this session; powers the Discovery tab's Risks/Catalysts deep-dive panel)

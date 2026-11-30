@@ -382,6 +382,22 @@ def _fii_net_buying(fii_data: Optional[dict]) -> Optional[bool]:
 
 _MIN_INSTITUTIONAL_HOLDING_PCT = 5.0   # Filter 3: stock must have ≥5% institutional ownership
 _MIN_DVM_SCORE = 45.0                  # Filter 6: Trendlyne DVM composite score threshold (0–100)
+# Filter 7 — institutional accumulation (2026-12-01). Filter 3 checks the LEVEL
+# of institutional ownership; a stock whose FIIs and DIIs are cutting their
+# stake passed it all the same. Filter 7 looks for accumulation in the data the
+# NSE archive job stores (stock_delivery_daily, bulk_block_deals):
+#   delivery: 20-day delivery % at least 3 points above its 90-day level, price
+#             up over the 20 days, average turnover at least Rs 1 Cr/day (thin
+#             stocks always show high delivery — Zenith Exports at 96 %).
+#             3 points ≈ the top tenth of liquid stocks: on the 26/27/30 Nov
+#             slices the 90th percentile was 3.8–4.5 pp; with price up, 7–9 of
+#             ~120 liquid stocks qualified per day (at 5 pp: 0–3).
+#   deals:    net buying by FIIs / MFs / insurers / banks in bulk or block deals
+#             over 30 days, same-day round trips excluded
+_ACCUM_DELIVERY_PP     = 3.0
+_ACCUM_MIN_TURNOVER_CR = 1.0
+_ACCUM_DEAL_DAYS       = 30
+_ACCUM_INSTITUTIONS    = ("FII", "MF", "INSURANCE", "BANK")
 
 
 def _get_sector_pe(sector: str) -> float:
@@ -451,6 +467,7 @@ def prescreen(
     symbol: str,
     fii_data: Optional[dict] = None,   # kept for API compatibility; no longer used for Filter 3
     features: Optional[dict] = None,   # WP-013: filled in place with what the screen computed
+    inst_signal: Optional[dict] = None,  # Filter 7: from _load_institutional_signals()
 ) -> tuple[bool, list[str]]:
     """
     Run the 6 quick pre-screen filters against a single symbol.
@@ -475,6 +492,9 @@ def prescreen(
       5. Price above 200-day EMA   (uptrend confirmed)
       6. Trendlyne DVM composite ≥ 45  (business quality + value + momentum)
          Optional — fires only when TRENDLYNE_SESSION is configured.
+      7. Institutions accumulating (delivery-backed buying or net institutional
+         bulk/block deals) — see _load_institutional_signals(). Counts toward
+         the same ≥ 4.
 
     Filter 3 was changed from index-level FII net flow (market-wide aggregate,
     same value for ALL stocks = methodologically wrong) to stock-specific
@@ -696,6 +716,12 @@ def prescreen(
             # DVM is an optional enhancement — never block prescreen on failure
             log.warning("prescreen(%s): DVM filter skipped (%s)", symbol, _dvm_exc)
 
+    # Filter 7: institutions accumulating this stock (precomputed for the slice)
+    if inst_signal is not None:
+        feat["inst_accumulation"] = inst_signal
+        if inst_signal.get("accumulating"):
+            triggers.append(f"Institutions accumulating: {inst_signal.get('reason')}")
+
     # Threshold: ≥ 4 triggers must fire (absolute count, not percentage)
     # With DVM available (6 filters): still only 4 required → more opportunities.
     # Without DVM (5 filters):        same 4-of-5 requirement as before.
@@ -710,6 +736,84 @@ def prescreen(
 # ──────────────────────────────────────────────────────────────────────────────
 # Full 7-agent analysis
 # ──────────────────────────────────────────────────────────────────────────────
+
+def _load_institutional_signals(symbols: list[str], today: date, client=None) -> dict[str, dict]:
+    """
+    Filter 7 inputs for the whole slice: {NSE symbol: {accumulating, reason, ...}}.
+    Reads our own tables in a handful of queries (no screener/NSE calls).
+    Returns {} when the database is unavailable — the filter then never fires.
+    """
+    from agents.institutional import _nse_symbol
+    if client is None:
+        client = _read_client()
+    if client is None or not symbols:
+        return {}
+    nse = sorted({_nse_symbol(s) for s in symbols})
+    since_deliv = (today - timedelta(days=150)).isoformat()
+    since_deals = (today - timedelta(days=_ACCUM_DEAL_DAYS)).isoformat()
+    delivery: dict[str, list[dict]] = {s: [] for s in nse}
+    deals: dict[str, float] = {}
+    try:
+        for i in range(0, len(nse), 8):          # 8 x ~105 trading days < 1,000-row page
+            rows = (client.table("stock_delivery_daily")
+                    .select("symbol,trade_date,close,deliv_pct,turnover_lacs")
+                    .in_("symbol", nse[i:i + 8]).in_("series", ["EQ", "BE", "BZ", "SM", "ST"])
+                    .gte("trade_date", since_deliv).order("trade_date")
+                    .limit(1000).execute().data or [])
+            for r in rows:
+                delivery.setdefault(r["symbol"], []).append(r)
+        for i in range(0, len(nse), 100):
+            for d in (client.table("bulk_block_deals")
+                      .select("symbol,client_type,side,value_cr,round_trip")
+                      .in_("symbol", nse[i:i + 100]).gte("deal_date", since_deals)
+                      .limit(1000).execute().data or []):
+                if d.get("client_type") in _ACCUM_INSTITUTIONS and not d.get("round_trip"):
+                    sign = 1 if d.get("side") == "BUY" else -1
+                    deals[d["symbol"]] = deals.get(d["symbol"], 0.0) + sign * float(d["value_cr"])
+    except Exception as exc:
+        log.warning("Filter 7: institutional data unavailable (%s) — filter skipped today", exc)
+        return {}
+    return {s: _accumulation(delivery.get(s, []), deals.get(s)) for s in nse}
+
+
+def _read_client():
+    """A Supabase client for READS only (Filter 7). Deliberately not the candidate
+    ledger's get_client(): a --no-save dry run must never open the writer, but
+    it should screen exactly like a real run."""
+    url, key = os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_SERVICE_KEY")
+    if not url or not key:
+        log.warning("Filter 7: SUPABASE_URL/SUPABASE_SERVICE_KEY not set — filter skipped")
+        return None
+    try:
+        from supabase import create_client
+        return create_client(url, key)
+    except Exception as exc:
+        log.warning("Filter 7: could not create Supabase client (%s) — filter skipped", exc)
+        return None
+
+
+def _accumulation(rows: list[dict], inst_net_cr: Optional[float]) -> dict:
+    """Filter 7 rule for one stock from its delivery rows (oldest first) and net deals."""
+    out: dict = {"accumulating": False, "inst_net_cr_30d": inst_net_cr}
+    reasons: list[str] = []
+    pct = [float(r["deliv_pct"]) for r in rows if r.get("deliv_pct") is not None]
+    closes = [float(r["close"]) for r in rows if r.get("close")]
+    turnover = [float(r["turnover_lacs"]) / 100 for r in rows[-20:] if r.get("turnover_lacs")]
+    if len(pct) >= 40 and len(closes) >= 21 and turnover:
+        d20 = sum(pct[-20:]) / 20
+        d90 = sum(pct[-90:]) / len(pct[-90:])
+        move = (closes[-1] / closes[-21] - 1) * 100
+        adv = sum(turnover) / len(turnover)
+        out.update(deliv_pct_20d=round(d20, 1), deliv_pct_90d=round(d90, 1),
+                   price_change_20d_pct=round(move, 1), avg_turnover_cr=round(adv, 2))
+        if d20 - d90 >= _ACCUM_DELIVERY_PP and move > 0 and adv >= _ACCUM_MIN_TURNOVER_CR:
+            reasons.append(f"delivery {d20:.0f}% vs {d90:.0f}% (90d) with price +{move:.1f}%")
+    if inst_net_cr is not None and inst_net_cr > 0:
+        reasons.append(f"institutions net bought Rs {inst_net_cr:.0f} Cr in bulk/block deals")
+    out["accumulating"] = bool(reasons)
+    out["reason"] = "; ".join(reasons) or None
+    return out
+
 
 def _run_all_agents(symbol: str, macro_result: Optional[dict] = None) -> dict:
     """
@@ -1617,12 +1721,17 @@ def run_discovery(
     log.info("Pre-screening %d symbols …", len(slice_symbols))
     screened: list[tuple[str, list[str]]] = []
     features_by_symbol: dict[str, dict] = {}
+    inst_signals = _load_institutional_signals(slice_symbols, today)
+    log.info("Filter 7: %d/%d symbols show institutional accumulation",
+             sum(1 for v in inst_signals.values() if v.get("accumulating")), len(slice_symbols))
+    from agents.institutional import _nse_symbol as _inst_sym
 
     for symbol in slice_symbols:
         feats: dict = {}
         features_by_symbol[symbol] = feats
         try:
-            passes, triggers = prescreen(symbol, fii_data=fii_data, features=feats)
+            passes, triggers = prescreen(symbol, fii_data=fii_data, features=feats,
+                                         inst_signal=inst_signals.get(_inst_sym(symbol)))
             feats.setdefault("passed", bool(passes))
             if passes:
                 screened.append((symbol, triggers))
