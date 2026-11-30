@@ -343,10 +343,45 @@ def get_ohlcv(symbol: str, period: str = "1y"):
         if df.empty:
             log.warning("get_ohlcv: all rows had NaN Close for %s (period=%s)", resolved, period)
             return None
-        return df
+        return _fill_from_nse(df, resolved)
     except Exception as e:
         log.error("get_ohlcv(%s): %s", resolved, e)
         return None
+
+
+def _fill_from_nse(df, resolved: str):
+    """
+    Append sessions yfinance has not filled yet, from NSE's own daily file.
+
+    On 9 weekday 06:00 runs (17–30 Nov 2026) five holdings — BHARATSEAT,
+    HITACHIENERGYINDIA, MCLEODRUSS, SCHNEIDER, YESBANK — were analysed on the
+    close from two sessions back: yfinance had left the latest session's Close
+    NaN (dropped above), so its last bar was a day old. Prices are the
+    exchange's actual OHLC; history before them stays as yfinance gave it.
+    Never raises: on any failure the yfinance frame is returned unchanged.
+    """
+    from data.symbol_map import nse_ticker
+    sym = None if resolved.startswith("^") or "=" in resolved else nse_ticker(resolved)
+    if not sym:
+        return df
+    try:
+        from data.nse_archives import missing_bars
+        from data.source_health import record
+        bars = missing_bars(sym, df.index[-1].date())
+    except Exception as exc:
+        log.warning("get_ohlcv(%s): could not check NSE for missing sessions: %s", resolved, exc)
+        return df
+    if not bars:
+        return df
+    import pandas as pd
+    extra = pd.DataFrame(
+        [{k: b[k] for k in ("Open", "High", "Low", "Close", "Volume")} for b in bars],
+        index=pd.DatetimeIndex([pd.Timestamp(b["date"]) for b in bars], name=df.index.name),
+    )
+    record("ohlcv_nse_fill", True)
+    log.info("get_ohlcv(%s): added %d session(s) from NSE (%s) — yfinance last bar %s",
+             resolved, len(bars), ", ".join(b["date"] for b in bars), df.index[-1].date())
+    return pd.concat([df, extra])
 
 
 # ─── 2. NSE FII/DII ──────────────────────────────────────────────────────────

@@ -40,6 +40,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
@@ -213,6 +214,72 @@ def parse_delivery(text: str) -> list[dict]:
             "turnover_lacs": _num(r.get("TURNOVER_LACS")),
         })
     return out
+
+
+# ── end-of-day bars for price-history gaps ───────────────────────────────────
+# yfinance sometimes leaves the latest session's close NaN until well after the
+# next morning: on 9 weekday 06:00 runs in Nov 2026 five holdings were analysed
+# on a close one session old. data/fetchers.get_ohlcv() calls missing_bars() to
+# add the absent session(s) from NSE's own daily file.
+
+EOD_PUBLISHED_IST_HOUR = 18      # sec_bhavdata_full for a date appears ~18:00 IST
+_MISS_RETRY_S = 1800             # re-try a not-yet-published date after 30 min
+_eod_cache: dict[str, tuple[float, Optional[dict]]] = {}
+_eod_lock = threading.Lock()
+
+
+def parse_bars(text: str) -> dict[str, dict]:
+    """sec_bhavdata_full → {SYMBOL: {date, Open, High, Low, Close, Volume}} for equity series."""
+    out: dict[str, dict] = {}
+    for r in csv.DictReader(io.StringIO(text)):
+        r = {(k or "").strip().upper(): (v or "").strip() for k, v in r.items()}
+        if r.get("SERIES", "") not in DELIVERY_SERIES:
+            continue
+        d = _date(r.get("DATE1", ""))
+        o, h, lo, c = (_num(r.get(k)) for k in ("OPEN_PRICE", "HIGH_PRICE", "LOW_PRICE", "CLOSE_PRICE"))
+        if not d or not r.get("SYMBOL") or None in (o, h, lo, c):
+            continue
+        out[r["SYMBOL"].upper()] = {"date": d, "Open": o, "High": h, "Low": lo, "Close": c,
+                                    "Volume": _num(r.get("TTL_TRD_QNTY")) or 0.0}
+    return out
+
+
+def _eod_file(day: date) -> Optional[dict]:
+    """Parsed bars for one date's file (cached per process); None if not published."""
+    key = day.isoformat()
+    with _eod_lock:
+        hit = _eod_cache.get(key)
+        if hit and (hit[1] is not None or time.time() - hit[0] < _MISS_RETRY_S):
+            return hit[1]
+    try:
+        bars: Optional[dict] = parse_bars(fetch_text(DELIVERY_URL.format(ddmmyyyy=day.strftime("%d%m%Y"))))
+    except ArchiveNotPublished:
+        bars = None
+    with _eod_lock:
+        _eod_cache[key] = (time.time(), bars)
+    return bars
+
+
+def missing_bars(nse_symbol: str, last_bar: date, now: Optional[datetime] = None) -> list[dict]:
+    """
+    NSE bars for trading days after `last_bar`, oldest first. Weekends are
+    skipped; today is only tried once its file can exist (after 18:00 IST).
+    A holiday date may serve another day's file — each bar carries its own
+    DATE1, so only dates after last_bar are returned, each once.
+    Raises on network errors (the caller logs and keeps yfinance's data).
+    """
+    now = now or datetime.now(IST)
+    today = now.date()
+    out: dict[str, dict] = {}
+    d = last_bar + timedelta(days=1)
+    while d <= today:
+        if d.weekday() < 5 and (d < today or now.hour >= EOD_PUBLISHED_IST_HOUR):
+            bars = _eod_file(d)
+            bar = (bars or {}).get(nse_symbol.upper())
+            if bar and bar["date"] > last_bar.isoformat():
+                out[bar["date"]] = bar
+        d += timedelta(days=1)
+    return [out[k] for k in sorted(out)]
 
 
 # ── storing ──────────────────────────────────────────────────────────────────

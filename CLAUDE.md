@@ -235,6 +235,10 @@ Stock analysis/
 │
 ├── data/
 │   ├── fetchers.py             # India market data fetchers (NSE, BSE, RBI, SEBI)
+│   │                           # get_ohlcv(): drops NaN partial bars, then _fill_from_nse() appends
+│   │                           #   sessions yfinance has not filled yet from NSE's sec_bhavdata_full
+│   │                           #   (nse_archives.missing_bars; 5 holdings were a session stale on 9
+│   │                           #   weekday 06:00 runs in Nov 2026). Not for indices (no NSE stock rows).
 │   │                           # + get_bse_announcements(symbol, hours) — P6-D D-1: BSE corporate
 │   │                           #   announcements API (api.bseindia.com); pre-tags event_hint="BSE_FILING";
 │   │                           #   consumed by sentiment.py; strips .NS/.BO suffix before querying

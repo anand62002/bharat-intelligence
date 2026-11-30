@@ -136,4 +136,14 @@ def _no_live_nse_mcp(request, monkeypatch):
     def _offline(server, tool, *a, **k):
         raise nse_mcp.NSEMCPError(f"{server}/{tool}: NSE MCP disabled in unit tests")
     monkeypatch.setattr(nse_mcp, "_call_tool", _offline)
+
+    # Same for NSE's archive files: get_ohlcv() now checks them for sessions
+    # yfinance has not filled, so every test with a mocked yfinance would
+    # download from nsearchives. Tests of data/nse_archives patch fetch_text.
+    from data import nse_archives
+
+    def _archives_offline(url, *a, **k):
+        raise RuntimeError(f"NSE archives disabled in unit tests: {url}")
+    monkeypatch.setattr(nse_archives, "fetch_text", _archives_offline)
+    monkeypatch.setattr(nse_archives, "_eod_cache", {})
     yield

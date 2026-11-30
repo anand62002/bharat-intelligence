@@ -21,6 +21,8 @@ sys.path.insert(0, str(ROOT))
 from data import nse_archives as na  # noqa: E402
 from scheduler import invariants as inv  # noqa: E402
 
+_REAL_FETCH_TEXT = na.fetch_text           # captured before conftest's offline stub
+
 BULK = """Date,Symbol,Security Name,Client Name,Buy/Sell,Quantity Traded,Trade Price / Wght. Avg. Price,Remarks
 30-NOV-2026,AGIIL,Agi Infra Limited,QE SECURITIES LLP,BUY,"1,150,000",307.77,-
 30-NOV-2026,AGIIL,Agi Infra Limited,QE SECURITIES LLP,SELL,1150000,308.10,-
@@ -136,7 +138,8 @@ def test_missing_table_names_the_migration():
     assert out["delivery_rows"] == 2                       # delivery still stored
 
 
-def test_html_reply_is_rejected_not_parsed():
+def test_html_reply_is_rejected_not_parsed(monkeypatch):
+    monkeypatch.setattr(na, "fetch_text", _REAL_FETCH_TEXT)
     class R:
         def __enter__(self): return self
         def __exit__(self, *a): return False
