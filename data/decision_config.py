@@ -118,9 +118,11 @@ EQUAL_WEIGHTS_SINCE: str = "2026-11-15"
 # numbers). Both must hold. Read from the holding's live HOLDING_REVIEW row
 # (recommendations.danger_drop_pct / danger_confidence, 0–100), never from the
 # portfolio_holdings.danger_* columns, which nothing writes.
-# NOTE: agents/fundamental.py _DANGER_DROP tops out at 55 % ("CRITICAL"), so a
-# 70 % drop cannot be produced today — the alert is dormant until this or that changes.
-CRITICAL_DANGER_DROP_PCT: float = 70.0
+# 55 (owner decision 2026-11-30; was 70): agents/fundamental.py _DANGER_DROP tops
+# out at 55 % / 0.82 for its "CRITICAL" level (≥3 primary distress triggers), so
+# 70 could never be reached. 55/65 fires on exactly that level; WARNING (30 / 0.55)
+# does not. If _DANGER_DROP changes, revisit this.
+CRITICAL_DANGER_DROP_PCT: float = 55.0
 CRITICAL_DANGER_CONF: float = 65.0
 
 

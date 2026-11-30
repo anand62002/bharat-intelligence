@@ -36,14 +36,14 @@ def review_row(sym="AAA.NS", drop=75.0, conf=80.0, created="2026-11-30T00:30:00Z
 # ── thresholds have one home ─────────────────────────────────────────────────
 
 def test_thresholds_live_in_decision_config():
-    assert dc.CRITICAL_DANGER_DROP_PCT == 70.0 and dc.CRITICAL_DANGER_CONF == 65.0
+    assert dc.CRITICAL_DANGER_DROP_PCT == 55.0 and dc.CRITICAL_DANGER_CONF == 65.0
     assert pm._CRITICAL_DANGER_DROP_PCT is dc.CRITICAL_DANGER_DROP_PCT
     assert pm._CRITICAL_DANGER_CONF is dc.CRITICAL_DANGER_CONF
 
 
 def test_is_critical_danger_needs_both_and_is_inclusive():
-    assert dc.is_critical_danger(70, 65)
-    assert not dc.is_critical_danger(69.9, 99)
+    assert dc.is_critical_danger(55, 65)
+    assert not dc.is_critical_danger(54.9, 99)
     assert not dc.is_critical_danger(99, 64.9)
     assert not dc.is_critical_danger(None, None)
     assert not dc.is_critical_danger("abc", 80)
@@ -135,9 +135,33 @@ def test_monitor_ignores_the_unwritten_holding_columns():
 
 
 def test_monitor_stays_quiet_below_threshold():
-    rv = review_row(drop=55.0, conf=82.0)        # fundamental's top level today
+    rv = review_row(drop=30.0, conf=55.0)        # fundamental WARNING level
     res, _, _ = _run_analyse(_quiet_holding(), d.live_reviews_by_ticker([rv]))
     assert res["alerts_created"] == []
+
+
+def test_threshold_is_reachable_by_the_fundamental_agent():
+    """The 70 % threshold was above anything fundamental can emit; 55/65 matches its CRITICAL level."""
+    from agents.fundamental import _DANGER_DROP
+    drop, conf = _DANGER_DROP["CRITICAL"]
+    assert dc.is_critical_danger(drop, conf * 100)          # decide() scales 0–1 → 0–100
+    w_drop, w_conf = _DANGER_DROP["WARNING"]
+    assert not dc.is_critical_danger(w_drop, w_conf * 100)
+
+
+def test_decide_carries_fundamental_critical_into_an_alertable_review():
+    """End of the chain that was broken: fundamental CRITICAL → decide() → monitor alert."""
+    from agents.fundamental import _DANGER_DROP
+    from tests.test_decision import Cal, agents
+    drop, conf = _DANGER_DROP["CRITICAL"]
+    a = agents()
+    a["fundamental"].update(danger_drop_pct=drop, danger_confidence=conf)   # agent's 0–1 scale
+    out = d.decide("AAA.NS", a, 50.0, 1000.0, Cal())
+    assert out["danger_drop_pct"] == 55.0 and out["danger_confidence"] == 82.0
+    rv = review_row(drop=out["danger_drop_pct"], conf=out["danger_confidence"])
+    res, _, _ = _run_analyse(_quiet_holding(), d.live_reviews_by_ticker([rv]))
+    assert res["alerts_created"] == ["CRITICAL_DANGER"]
+
 
 
 def test_monitor_no_longer_claims_the_orchestrator_writes_holdings():

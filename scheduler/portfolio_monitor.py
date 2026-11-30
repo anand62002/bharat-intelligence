@@ -10,7 +10,7 @@ Per-holding logic
   • Fetch current price via yfinance; update portfolio_holdings.current_price
   • CRITICAL DANGER detection  → severity='CRITICAL', alert_type='CRITICAL_DANGER'
       Trigger:  the holding's live HOLDING_REVIEW rec (06:00 pipeline) has
-                danger_drop_pct >= 70 AND danger_confidence >= 65
+                danger_drop_pct >= 55 AND danger_confidence >= 65
                 (thresholds: data/decision_config.py CRITICAL_DANGER_*;
                  the portfolio_holdings.danger_* columns are NOT read — nothing writes them)
       Also check: FII sold > ₹500 Cr in last 5 sessions
