@@ -466,9 +466,9 @@ def _fetch_current_price(yf_symbol: str) -> float | None:
             hist = ticker.history(period=period)["Close"].dropna()
             if not hist.empty:
                 return float(hist.iloc[-1])
-        except Exception:
-            pass
-    return None
+        except Exception as exc:
+            log.warning("yfinance %s history(%s) failed: %s", yf_symbol, period, exc)
+    return None     # callers fall back to NSE via data.nse_mcp.checked_price
 
 
 # =============================================================================
@@ -1315,22 +1315,28 @@ async def get_portfolio(
 
     # Refresh live prices via yfinance (non-blocking — runs in thread executor)
     if refresh_prices and rows:
+        def _refresh_one(row: dict) -> dict:
+            from data.nse_mcp import checked_price
+            yf_sym = _resolve_yf_symbol(row.get("yf_symbol") or row["symbol"])
+            # NSE's own quote first, yfinance as fallback (yfinance can leave a
+            # whole session's close NaN — see data/nse_mcp.checked_price)
+            price, _src = checked_price(yf_sym, _fetch_current_price(yf_sym))
+            if not price:
+                return row
+            row = {**row, "current_price": price}
+            # Persist the refreshed price back to DB (best-effort, no await)
+            try:
+                _supabase and _supabase.table("portfolio_holdings").update(
+                    {"current_price": price, "yf_symbol": yf_sym}
+                ).eq("id", row["id"]).execute()
+            except Exception as exc:
+                log.warning("portfolio: could not persist %s price: %s", yf_sym, exc)
+            return row
+
         def _refresh_all(rows_: list[dict]) -> list[dict]:
-            updated: list[dict] = []
-            for row in rows_:
-                yf_sym = _resolve_yf_symbol(row.get("yf_symbol") or row["symbol"])
-                price  = _fetch_current_price(yf_sym)
-                if price:
-                    row = {**row, "current_price": price}
-                    # Persist the refreshed price back to DB (best-effort, no await)
-                    try:
-                        _supabase and _supabase.table("portfolio_holdings").update(
-                            {"current_price": price, "yf_symbol": yf_sym}
-                        ).eq("id", row["id"]).execute()
-                    except Exception:
-                        pass
-                updated.append(row)
-            return updated
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                return list(pool.map(_refresh_one, rows_))
 
         loop = asyncio.get_event_loop()
         rows = await loop.run_in_executor(None, _refresh_all, rows)

@@ -286,16 +286,8 @@ def _nse_symbol(symbol: str) -> str:
     """NSE ticker for the archive tables. Brand names resolve through the symbol
     map (IHCL → INDHOTEL, HITACHIENERGYINDIA → POWERINDIA); a BSE-only stock
     keeps its code and simply has no NSE rows."""
-    base = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
-    try:
-        from data.symbol_map import YF_SYMBOL_MAP
-        mapped = YF_SYMBOL_MAP.get(base)
-    except Exception as exc:
-        log.warning("institutional: symbol map unavailable (%s)", exc)
-        mapped = None
-    if mapped and mapped.endswith(".NS"):
-        return mapped[:-3]
-    return base
+    from data.symbol_map import nse_ticker
+    return nse_ticker(symbol) or symbol.upper().replace(".NS", "").replace(".BO", "").strip()
 
 
 def _db():

@@ -29,6 +29,14 @@ from data import nse_mcp  # noqa: E402
 from data import run_log  # noqa: E402
 from scheduler import invariants as inv  # noqa: E402
 
+_REAL_CALL_TOOL = nse_mcp._call_tool      # captured before conftest's offline stub
+
+
+@pytest.fixture
+def real_mcp_client(monkeypatch):
+    monkeypatch.setattr(nse_mcp, "_call_tool", _REAL_CALL_TOOL)
+
+
 CREDIT_BODY = json.dumps({"type": "error", "error": {
     "type": "invalid_request_error",
     "message": "Your credit balance is too low to access the Anthropic API. "
@@ -178,7 +186,7 @@ def _reply(payload, sse=False, is_error=False):
     return _Resp((f"event: message\ndata: {raw}\n\n" if sse else raw).encode())
 
 
-def test_nse_mcp_parses_plain_and_sse_replies():
+def test_nse_mcp_parses_plain_and_sse_replies(real_mcp_client):
     with patch.object(nse_mcp, "urlopen", return_value=_reply({"a": 1})):
         assert nse_mcp.call_tool("bhavcopy", "x") == {"a": 1}
     with patch.object(nse_mcp, "urlopen", return_value=_reply({"a": 2}, sse=True)):
@@ -191,7 +199,7 @@ def test_nse_mcp_parses_plain_and_sse_replies():
     _reply("boom", is_error=True),
     _Resp(b"<html>bad gateway</html>"),
 ])
-def test_nse_mcp_failures_raise_named_errors(reply):
+def test_nse_mcp_failures_raise_named_errors(reply, real_mcp_client):
     with patch.object(nse_mcp, "urlopen", return_value=reply):
         with pytest.raises(nse_mcp.NSEMCPError):
             nse_mcp.call_tool("bhavcopy", "x")

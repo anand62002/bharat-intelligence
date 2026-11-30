@@ -34,7 +34,6 @@ agents/sentiment.py::analyse::4
 agents/technical.py::analyse::0
 agents/valuation_scenarios.py::_extract_base_params::0
 agents/valuation_scenarios.py::_extract_base_params::1
-api/main.py::_fetch_current_price::0
 api/main.py::_fetch_prices_sync._extract::0
 api/main.py::_fetch_prices_sync::0
 api/main.py::_fetch_prices_sync::1
@@ -49,7 +48,6 @@ api/main.py::_search_yf_symbol::0
 api/main.py::_search_yf_symbol::1
 api/main.py::debug_screener::0
 api/main.py::get_performance_alpha_chart::0
-api/main.py::get_portfolio._refresh_all::0
 api/main.py::get_portfolio::0
 api/main.py::get_symbol_news::0
 api/main.py::get_symbol_news::1

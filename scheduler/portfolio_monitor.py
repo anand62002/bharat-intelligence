@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import os
 import sys
 import time
@@ -117,9 +118,19 @@ def _supabase():
 
 def _fetch_current_price(symbol: str) -> Optional[float]:
     """
-    Fetch latest close price for a symbol via yfinance.
-    Returns None on failure.
+    Latest price: NSE's own quote (NSE MCP) when it answers, else yfinance;
+    a > 1 % gap between them is recorded in the run's source health
+    (data/nse_mcp.checked_price). None on failure.
     """
+    from data.symbol_map import is_excluded
+    if is_excluded(symbol):
+        return None
+    from data.nse_mcp import checked_price
+    return checked_price(symbol, _fetch_yf_price(symbol))[0]
+
+
+def _fetch_yf_price(symbol: str) -> Optional[float]:
+    """Latest close via yfinance (2-day history, then the info dict). None on failure."""
     try:
         from data.symbol_map import resolve_yf, is_excluded  # noqa: E402
         if is_excluded(symbol):
@@ -129,13 +140,18 @@ def _fetch_current_price(symbol: str) -> Optional[float]:
             return None
         from data.fetchers import yf_fetch_with_retry
         ticker = yf.Ticker(resolved)
-        hist   = yf_fetch_with_retry(ticker.history, period="2d")
-        if not hist.empty:
-            return round(float(hist["Close"].iloc[-1]), 2)
+        hist   = yf_fetch_with_retry(ticker.history, period="5d")
+        # yfinance appends the new session's bar with a NaN Close before it
+        # trades (see data/fetchers.get_ohlcv); taking iloc[-1] blindly
+        # returned NaN for every holding outside market hours.
+        closes = hist["Close"].dropna() if not hist.empty else hist
+        if len(closes):
+            return round(float(closes.iloc[-1]), 2)
         # Fallback: info dict
         info  = yf_fetch_with_retry(lambda: ticker.info)
         price = info.get("regularMarketPrice") or info.get("previousClose")
-        return round(float(price), 2) if price else None
+        price = float(price) if price else None
+        return round(price, 2) if price is not None and math.isfinite(price) else None
     except Exception as exc:
         log.warning("Price fetch failed for %s: %s", symbol, exc)
         return None

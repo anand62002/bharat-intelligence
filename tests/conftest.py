@@ -120,3 +120,20 @@ def _no_live_clients(request, monkeypatch):
             + ". Mock it or mark the test @pytest.mark.integration (WP-008).",
             pytrace=False,
         )
+
+
+@pytest.fixture(autouse=True)
+def _no_live_nse_mcp(request, monkeypatch):
+    """NSE MCP (data/nse_mcp.py) is a live HTTPS service. Price helpers now fall
+    back to it when yfinance is mocked out, so unit tests would silently reach
+    the network; make every call fail fast instead (callers treat that as "NSE
+    unavailable"). Tests that exercise the client patch _call_tool themselves."""
+    if request.node.get_closest_marker("integration"):
+        yield
+        return
+    from data import nse_mcp
+
+    def _offline(server, tool, *a, **k):
+        raise nse_mcp.NSEMCPError(f"{server}/{tool}: NSE MCP disabled in unit tests")
+    monkeypatch.setattr(nse_mcp, "_call_tool", _offline)
+    yield

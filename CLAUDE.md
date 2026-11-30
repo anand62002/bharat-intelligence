@@ -308,6 +308,9 @@ Stock analysis/
 │   │                           #   (no key/cookie; free; informational use; no SLA → always a fallback).
 │   │                           #   call_tool(server, tool, args); index_pes() → index P/E (2nd sector-P/E
 │   │                           #   source after allIndices). Prices are UNADJUSTED — no indicators on them.
+│   │                           #   live_price()/checked_price(): holding prices = NSE quote first, yfinance
+│   │                           #   fallback, >1 % gaps → source_health "price_crosscheck" (portfolio monitor
+│   │                           #   + /api/portfolio). yfinance left 30 Nov 2026's close NaN for every holding.
 │   ├── run_cache.py            # P7-H: intra-run memoisation for remote fundamentals
 │   │                           # @memoise_run() wraps get_screener_data + get_screener_history
 │   │                           # Per-KEY locking + double-checked reads: fundamental, warren_bot

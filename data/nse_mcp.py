@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from typing import Any, Optional
 from urllib.error import URLError
@@ -95,6 +96,72 @@ def _call_tool(server: str, tool: str, arguments: Optional[dict], timeout: float
     if isinstance(payload, dict) and payload.get("error"):
         raise NSEMCPError(f"{server}/{tool}: {payload['error']}")
     return payload
+
+
+# ── live prices ──────────────────────────────────────────────────────────────
+
+PRICE_TOLERANCE_PCT = 1.0      # yfinance vs NSE disagreement worth recording
+
+
+def live_price(symbol: str) -> Optional[float]:
+    """
+    NSE last traded price (1–3 min delayed) for an NSE-listed stock, or None
+    (BSE-only, unknown, or the call failed — failures are logged and recorded in
+    source health). Outside market hours LTP is the last close.
+    """
+    from data.symbol_map import nse_ticker
+    sym = nse_ticker(symbol)
+    if not sym:
+        return None
+    try:
+        q = (call_tool("cmmkt", "cm_get_stock_quote", {"symbol": sym}) or {}).get("stock") or {}
+    except NSEMCPError as exc:
+        log.warning("NSE MCP quote for %s failed: %s", sym, exc)
+        return None
+    for key in ("lastTradedPrice", "preClosePrice"):
+        try:
+            px = float(q.get(key) or 0)
+        except (TypeError, ValueError):
+            px = 0.0
+        if px > 0:
+            return round(px, 2)
+    return None
+
+
+def checked_price(symbol: str, yf_price: Optional[float]) -> tuple[Optional[float], str]:
+    """
+    The price to use for a holding: NSE's own quote when NSE answers,
+    yfinance otherwise. Returns (price, source), source "nse_mcp" | "yfinance"
+    | "none". When both exist, a gap above PRICE_TOLERANCE_PCT is recorded as a
+    failed "price_crosscheck" in source health (the run's daily_runs row).
+
+    Why NSE first, not just on disagreement: on 2026-12-01 yfinance still had a
+    NaN close for the whole 30 Nov session hours after the market shut, so its
+    "latest" price was 27 Nov's for every holding. A tolerance cannot detect
+    staleness — TITAN's real move that day was 0.8 %, inside a 1 % band — while
+    NSE's quote matched the exchange's own 30 Nov delivery file. NSE's quote is
+    also fresher intraday (1–3 min delay). yfinance remains the fallback, since
+    NSE MCP has no service guarantee and does not cover BSE-only stocks.
+    """
+    from data.source_health import record
+    nse = live_price(symbol)
+    if yf_price is not None and not math.isfinite(yf_price):
+        yf_price = None                       # NaN / inf is "no price", never a price
+    if yf_price is not None and yf_price <= 0:
+        yf_price = None
+    if nse is None:
+        return (yf_price, "yfinance") if yf_price is not None else (None, "none")
+    if yf_price is None:
+        record("price_fallback_nse", True)
+    else:
+        gap = abs(yf_price - nse) / nse * 100
+        ok = gap <= PRICE_TOLERANCE_PCT
+        record("price_crosscheck", ok,
+               None if ok else f"{symbol}: yfinance {yf_price} vs NSE {nse} ({gap:.1f}%)")
+        if not ok:
+            log.warning("price gap %s: yfinance %.2f vs NSE %.2f (%.1f%%) — using NSE",
+                        symbol, yf_price, nse, gap)
+    return nse, "nse_mcp"
 
 
 # ── index valuation ──────────────────────────────────────────────────────────

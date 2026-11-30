@@ -233,6 +233,18 @@ def resolve_yf(symbol: str) -> Optional[str]:
     return f"{b}.NS"
 
 
+def nse_ticker(symbol: str) -> Optional[str]:
+    """
+    The NSE trading symbol for NSE data sources (archives, NSE MCP), or None
+    when the stock is excluded or BSE-only. Brand names resolve through
+    YF_SYMBOL_MAP: IHCL → INDHOTEL, HITACHIENERGYINDIA → POWERINDIA.
+    """
+    yf_sym = resolve_yf(symbol)
+    if not yf_sym or not yf_sym.upper().endswith(".NS"):
+        return None
+    return yf_sym[:-3].upper()
+
+
 def resolve_screener(symbol: str) -> str:
     """
     Return the correct screener.in URL slug for a given symbol.
