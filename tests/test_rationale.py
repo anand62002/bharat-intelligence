@@ -82,13 +82,15 @@ class TestOtherAgents:
         assert "accumulating" in text
 
     def test_institutional_direction(self):
+        # stock-level since 2026-11-30; market flows are a trailing context line
         r = {"signal": "BUY", "score": 70,
-             "detail": {"fii": {"net_5d_cr": 1250.0, "buy_streak": 4},
-                        "dii": {"net_5d_cr": -300.0}}}
+             "detail": {"ownership": {"available": True,
+                                      "note": "Sep 2026: FII +0.98 pp, DII -0.73 pp vs the previous quarter"},
+                        "deals": {"deals": 2, "note": "Institutional deals in 30 days: MF +40 Cr"},
+                        "market_flows": {"fii_net_5d_cr": 1250.0}}}
         text = build_rationale("institutional", r)
-        assert "net bought" in text
-        assert "4-session buying streak" in text
-        assert "net selling" in text
+        assert "FII +0.98 pp" in text and "MF +40 Cr" in text
+        assert "net bought" in text and "context only, not scored" in text
 
     def test_macro_picks_most_extreme_indicators(self):
         r = {"signal": "NEUTRAL", "score": 55,

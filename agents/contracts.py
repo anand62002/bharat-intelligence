@@ -66,8 +66,9 @@ class SentimentResult(_Base, total=False):
 
 
 class InstitutionalResult(_Base, total=False):
-    fii_net_5d: float
-    today_fii_net: float
+    fii_change_1q_pp: float     # stock-level (2026-11-30)
+    dii_change_1q_pp: float
+    today_fii_net: float        # market-wide, context only
 
 
 class MacroResult(_Base, total=False):
@@ -180,7 +181,7 @@ CONSUMED_KEYS: dict[str, dict[str, frozenset[str]]] = {
     "institutional": {
         f"{_O}::_composite_score": frozenset({"signal", "score"}),
         f"{_O}::save_recs_node": frozenset({"today_fii_net"}),
-        f"{_D}::_upside_basis": frozenset({"fii_net_5d"}),
+        f"{_D}::_upside_basis": frozenset({"fii_change_1q_pp", "dii_change_1q_pp"}),
     },
     "macro": {
         f"{_O}::_composite_score": frozenset({"signal", "score"}),

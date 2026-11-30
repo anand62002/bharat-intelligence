@@ -15,13 +15,7 @@ agents/fundamental.py::analyse::3
 agents/governance_screener.py::screen_governance::0
 agents/historical_rag.py::_vector_search::0
 agents/institutional.py::_fetch_historical_flows::0
-agents/institutional.py::_fetch_yf_institutional_holders::0
-agents/institutional.py::_fetch_yf_institutional_holders::1
-agents/institutional.py::_fetch_yf_institutional_holders::2
-agents/institutional.py::_get_insider_signal::0
-agents/institutional.py::_parse_bulk_csv::0
 agents/institutional.py::_store_flow::0
-agents/institutional.py::analyse::0
 agents/macro.py::_fetch_india_macro_news::0
 agents/macro.py::_fetch_india_macro_news::1
 agents/macro.py::analyse::0

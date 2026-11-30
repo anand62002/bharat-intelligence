@@ -251,38 +251,33 @@ def _sentiment(r: dict) -> list[str]:
 
 
 def _institutional(r: dict) -> list[str]:
+    """Stock-level institutional activity (agents/institutional.py, 2026-11-30)."""
     d = r.get("detail") or {}
     out: list[str] = []
 
-    fii_net = _get(d, "fii", "net_5d_cr")
-    fii_str = _num(fii_net, " Cr", 0)
-    if fii_str is not None:
+    own = d.get("ownership") or {}
+    if own.get("available"):
+        out.append(f"{own.get('note')}.")
+    deals = d.get("deals") or {}
+    if deals.get("deals"):
+        out.append(f"{deals.get('note')}.")
+    delivery = d.get("delivery") or {}
+    if delivery.get("available") and delivery.get("reading") != "no unusual delivery":
+        out.append(f"{delivery.get('note')}.")
+    promoter = d.get("promoter") or {}
+    if promoter.get("signal") in ("ACCUMULATING", "DISTRIBUTING"):
+        out.append(f"Promoters are {promoter['signal'].lower()}.")
+    if r.get("data_quality") == "NO_DATA":
+        out.append("No stock-level ownership or delivery data, so the score is held neutral.")
+
+    mkt = _get(d, "market_flows", "fii_net_5d_cr")
+    if mkt is not None:
         try:
-            direction = "bought" if float(fii_net) >= 0 else "sold"
-            out.append(f"FIIs net {direction} Rs {_num(abs(float(fii_net)), ' Cr', 0)} over five sessions.")
+            direction = "bought" if float(mkt) >= 0 else "sold"
+            out.append(f"Market-wide, FIIs net {direction} Rs {_num(abs(float(mkt)), ' Cr', 0)} "
+                       f"over five sessions (context only, not scored).")
         except (TypeError, ValueError):
             pass
-
-    streak = _get(d, "fii", "buy_streak")
-    if streak and isinstance(streak, (int, float)) and streak >= 2:
-        out.append(f"That is a {int(streak)}-session buying streak.")
-
-    dii_net = _get(d, "dii", "net_5d_cr")
-    if dii_net is not None:
-        try:
-            direction = "buying" if float(dii_net) >= 0 else "selling"
-            out.append(f"Domestic institutions were net {direction}.")
-        except (TypeError, ValueError):
-            pass
-
-    deals = _get(d, "bulk_deals", "total_deals")
-    if deals:
-        out.append(f"{deals} bulk/block deal(s) were recorded.")
-
-    pct_inst = _num(_get(d, "institutional_snapshot", "pct_institutions"), "%")
-    if pct_inst:
-        out.append(f"Institutions hold about {pct_inst} of the company.")
-
     return out
 
 

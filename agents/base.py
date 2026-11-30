@@ -271,13 +271,15 @@ AGENT_FIELD_SPECS: dict[str, list[FieldSpec]] = {
 
     # ── institutional ─────────────────────────────────────────────────────────
     # Needs FII/DII flow data.
+    # Stock-level since 2026-11-30 (agents/institutional.py decides NO_DATA itself
+    # when neither ownership history nor delivery data exists).
     "institutional": [
-        FieldSpec("fii_net",      "FII net flow (₹Cr)",  critical=True,
+        FieldSpec("fii_change_1q_pp", "FII holding change (pp)", critical=False,
                   check=_is_not_none,
-                  description="Primary institutional flow signal"),
-        FieldSpec("dii_net",      "DII net flow (₹Cr)",  critical=False,
+                  description="Quarterly FII stake change for this company"),
+        FieldSpec("dii_change_1q_pp", "DII holding change (pp)", critical=False,
                   check=_is_not_none,
-                  description="Domestic institutional confirmation"),
+                  description="Quarterly DII stake change for this company"),
         FieldSpec("data_quality", "Data quality tier",   critical=False,
                   check=_in_set("FULL", "PARTIAL"),
                   description="FULL or PARTIAL — not NO_DATA"),

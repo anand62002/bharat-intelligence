@@ -1,19 +1,32 @@
 """
-agents/institutional.py — Institutional Flow Analysis Agent
-Tracks FII/DII flows, bulk/block deals, and MF activity for NSE stocks.
+agents/institutional.py — stock-level institutional activity.
 
-Entry point: analyse(symbol, sector=None) -> dict
+Why it changed (2026-11-30)
+---------------------------
+The agent used to score every stock from MARKET-wide FII/DII flows (±30 of its
+range) plus a bulk-deal API that NSE blocks from servers, falling back to
+yfinance holders that report ~0 % for Indian stocks. On 2026-11-30 all 24
+holdings scored 85 STRONG_BUY from the same "FIIs bought ₹19,264 Cr" number —
+about +5 composite points to every stock, telling nothing apart.
+
+Daily FII flows per stock are not published. What is, per stock:
+  • quarterly FII / DII holding % (screener.in shareholding table)
+  • named-client bulk/block deals (NSE archives → bulk_block_deals)
+  • daily delivery % (NSE archives → stock_delivery_daily)
+  • promoter holding trend (data/insider_signal.py)
+
+Market-wide flows remain in the output as context (and feed the
+institutional_flows table via the orchestrator) but no longer move the score.
+
+Entry point: analyse(symbol, promoter_pledging=None) -> dict
 """
 
-import csv
-import io
 import logging
 import os
 import sys
-from datetime import date, datetime, timedelta
+import time
+from datetime import date, timedelta
 from typing import Optional
-
-import requests
 
 from dotenv import load_dotenv
 
@@ -24,222 +37,10 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from data.fetchers import get_nse_fii_dii  # noqa: E402
-from agents.base import DataCompletenessValidator, insufficient_data_result
 from data.insider_signal import get_promoter_signal  # noqa: E402  # P3-C-P6
-
-_dcv = DataCompletenessValidator()
 
 log = logging.getLogger(__name__)
 AGENT_NAME = "institutional"
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Constants
-# ──────────────────────────────────────────────────────────────────────────────
-
-# NSE bulk-deal endpoints to try in order (the first has moved; we try both)
-_NSE_BULK_URLS = [
-    # Current endpoint (www subdomain, with session cookie)
-    "https://www.nseindia.com/api/historical/bulk-deals?from={from_date}&to={to_date}&symbol={symbol}",
-    # Legacy endpoint that was used previously
-    "https://nseindia.com/api/historical/bulk-deals?from={from_date}&to={to_date}&symbol={symbol}",
-    # allorigins proxy as last resort (bypasses cookie requirement)
-    "https://api.allorigins.win/get?url=https%3A//www.nseindia.com/api/historical/bulk-deals%3Ffrom%3D{from_date}%26to%3D{to_date}%26symbol%3D{symbol}",
-]
-
-# Fallback NSE headers (required or NSE blocks the request)
-_NSE_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Accept": "application/json, text/csv, */*",
-    "Referer": "https://www.nseindia.com/",
-    "Accept-Language": "en-US,en;q=0.9",
-}
-
-# MF-linked keywords in bulk deal client names
-_MF_KEYWORDS = {
-    "mutual fund", "mf", "trustee", "amc", "asset management",
-    "sbi mf", "hdfc mf", "icici pru", "axis mf", "kotak mf",
-    "nippon", "mirae", "dsp", "franklin", "uti", "invesco", "aditya birla",
-}
-
-# Block-deal minimum size (₹ Cr) to be considered significant
-_BLOCK_DEAL_MIN_CR = 25.0
-_CRORE = 1e7  # 1 Cr = 10M
-
-# Danger / opportunity thresholds (spec)
-_FII_DANGER_5D_CR   = -500.0   # FII net sell > ₹500 Cr in 5 sessions
-_FII_OPPTY_10D_CR   =  1000.0  # FII net buy  > ₹1000 Cr in 10 sessions
-
-# ──────────────────────────────────────────────────────────────────────────────
-# NSE bulk-deal fetcher
-# ──────────────────────────────────────────────────────────────────────────────
-
-def _fetch_bulk_deals(symbol: str, days: int = 30) -> list[dict]:
-    """
-    Fetch bulk/block deal records from NSE for a symbol over the last `days`.
-
-    Tries multiple URL patterns (the original endpoint returned 404 after NSE
-    restructured their API). Falls back to allorigins.win proxy when direct
-    calls fail. Returns [] on all failures; caller handles gracefully.
-    """
-    import json as _json
-
-    clean     = symbol.replace(".NS", "").replace(".BO", "").upper()
-    to_date   = date.today()
-    from_date = to_date - timedelta(days=days)
-    fmt       = {"symbol": clean,
-                 "from_date": from_date.strftime("%d-%m-%Y"),
-                 "to_date":   to_date.strftime("%d-%m-%Y")}
-
-    raw = None
-    for url_tmpl in _NSE_BULK_URLS:
-        url = url_tmpl.format(**fmt)
-        is_proxy = "allorigins" in url
-        try:
-            if is_proxy:
-                resp = requests.get(url, headers=_NSE_HEADERS, timeout=15)
-                resp.raise_for_status()
-                raw = resp.json().get("contents", "")
-            else:
-                session = requests.Session()
-                session.get("https://www.nseindia.com/", headers=_NSE_HEADERS, timeout=10)
-                resp = session.get(url, headers=_NSE_HEADERS, timeout=12)
-                resp.raise_for_status()
-                raw = resp.text
-            if raw and raw.strip():
-                break
-        except requests.RequestException as exc:
-            log.debug("NSE bulk-deal (%s) failed: %s", url_tmpl[:60], exc)
-            raw = None
-
-    if not raw:
-        log.warning("NSE bulk-deal fetch failed: all %d URL variants exhausted", len(_NSE_BULK_URLS))
-        return []
-
-    try:
-        data    = _json.loads(raw)
-        records = data if isinstance(data, list) else data.get("data", [])
-    except (_json.JSONDecodeError, AttributeError):
-        records = _parse_bulk_csv(raw, clean)
-
-    deals = []
-    for r in records:
-        try:
-            qty      = float(r.get("quantityTraded") or r.get("TD_QTY_TRADED") or 0)
-            price    = float(r.get("tradePrice")     or r.get("TD_TRADE_PRICE") or 0)
-            value_cr = qty * price / _CRORE
-            if value_cr < _BLOCK_DEAL_MIN_CR:
-                continue
-
-            client   = str(r.get("clientName") or r.get("TD_CLIENT_NAME") or "").strip()
-            buy_sell = str(r.get("buySell")    or r.get("TD_BUY_SELL") or "").upper()
-            deal_date= str(r.get("date")       or r.get("TD_DT") or "")
-
-            deals.append({
-                "date":     deal_date,
-                "symbol":   clean,
-                "client":   client,
-                "side":     "BUY" if buy_sell.startswith("B") else "SELL",
-                "qty":      int(qty),
-                "price":    round(price, 2),
-                "value_cr": round(value_cr, 2),
-                "is_mf":    _is_mf_client(client),
-            })
-        except (ValueError, TypeError):
-            continue
-
-    return deals
-
-
-def _fetch_yf_institutional_holders(symbol: str) -> dict:
-    """
-    Fallback when NSE bulk-deal API is blocked.
-
-    Fetches yfinance institutional_holders (quarterly snapshot, NOT daily flows).
-    Used only as a supplementary signal — does NOT replace flow-based scoring.
-
-    Returns:
-        {
-            pct_institutions: float|None  — % of shares held by institutions
-            top_holders:      list[dict]  — [{name, shares, pct_out}]
-            source:           "yfinance_institutional"
-        }
-        or {} on failure.
-    """
-    try:
-        import yfinance as yf
-        ticker = yf.Ticker(symbol)
-
-        pct_institutions: Optional[float] = None
-        try:
-            major = ticker.major_holders
-            if major is not None and not major.empty:
-                # Row 1 in major_holders = "% of Shares Held by Institutions"
-                raw_val = major.iloc[1, 0]
-                pct_institutions = round(float(str(raw_val).strip("%")) * (
-                    0.01 if float(str(raw_val).strip("%")) <= 1.0 else 1.0
-                ), 2)
-        except Exception:
-            pass
-
-        top_holders: list[dict] = []
-        try:
-            inst = ticker.institutional_holders
-            if inst is not None and not inst.empty:
-                for _, row in inst.head(5).iterrows():
-                    top_holders.append({
-                        "name":    str(row.get("Holder", "")),
-                        "shares":  int(row.get("Shares", 0)),
-                        "pct_out": round(float(row.get("% Out", 0)) * 100, 2),
-                    })
-        except Exception:
-            pass
-
-        if pct_institutions is None and not top_holders:
-            return {}
-
-        return {
-            "pct_institutions": pct_institutions,
-            "top_holders":      top_holders,
-            "source":           "yfinance_institutional",
-        }
-    except Exception as exc:
-        log.debug("yfinance institutional_holders failed: %s", exc)
-        return {}
-
-
-def _parse_bulk_csv(raw: str, symbol: str) -> list[dict]:
-    """
-    Parse NSE bulk-deal CSV. Header columns vary by year; we handle common variants.
-    Expected columns (approx): Symbol, Client Name, Buy/Sell, Quantity Traded, Trade Price
-    """
-    records = []
-    try:
-        reader = csv.DictReader(io.StringIO(raw))
-        for row in reader:
-            # Normalise keys to lowercase with underscores
-            norm = {k.strip().lower().replace(" ", "_"): v.strip() for k, v in row.items()}
-            sym = norm.get("symbol", "").upper()
-            if sym and sym != symbol:
-                continue
-            records.append({
-                "clientName":    norm.get("client_name", ""),
-                "buySell":       norm.get("buy/sell", norm.get("buy_sell", "")),
-                "quantityTraded": norm.get("quantity_traded", "0"),
-                "tradePrice":    norm.get("trade_price", "0"),
-                "date":          norm.get("date", ""),
-            })
-    except Exception as exc:
-        log.debug("CSV parse failed: %s", exc)
-    return records
-
-
-def _is_mf_client(client: str) -> bool:
-    cl = client.lower()
-    return any(kw in cl for kw in _MF_KEYWORDS)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -437,230 +238,263 @@ def _consecutive_direction(rows: list[dict], key: str, direction: str) -> int:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# P3-C-P6: Insider / SAST signal
+# Market-wide flows — CONTEXT ONLY (identical for every stock; never scored)
 # ──────────────────────────────────────────────────────────────────────────────
 
-# Points added to raw score when promoter buying confirmed
-_INSIDER_ACCUM_PTS = 8
+_MARKET_TTL_S = 900
+_market_cache: dict = {}
 
-def _get_insider_signal(symbol: str) -> tuple[int, str, dict]:
-    """
-    Fetch promoter buying/selling trend via the shared insider_signal module.
 
-    Returns:
-        (score_adjustment, note, raw_data)
-        score_adjustment: +8 for ACCUMULATING, 0 for NEUTRAL, 0 for DISTRIBUTING
-                          (Distribution is already penalised by FII/bulk signals;
-                           we only ADD upside here — not double-penalise.)
-        note: human-readable string for detail dict
-        raw_data: full dict from get_promoter_signal()
-    """
+def _market_flows() -> dict:
+    """Live + 10-session FII/DII market flows, cached 15 min (same for every symbol)."""
+    if _market_cache and time.time() - _market_cache.get("_ts", 0) < _MARKET_TTL_S:
+        return _market_cache
+    live = None
     try:
-        data   = get_promoter_signal(symbol)
-        signal = data.get("signal", "NEUTRAL")
-
-        if signal == "ACCUMULATING":
-            return (
-                _INSIDER_ACCUM_PTS,
-                f"Insider ACCUMULATING (+{_INSIDER_ACCUM_PTS}pts): {data.get('note', '')}",
-                data,
-            )
-        elif signal == "DISTRIBUTING":
-            # Distribution is already captured by FII flow scores;
-            # surface the note but don't apply a double-penalty here.
-            return (
-                0,
-                f"Insider DISTRIBUTING (noted, no additional penalty): {data.get('note', '')}",
-                data,
-            )
-        else:
-            return (
-                0,
-                f"Insider NEUTRAL: {data.get('note', 'No trend data')}",
-                data,
-            )
+        live = get_nse_fii_dii()
     except Exception as exc:
-        log.debug("_get_insider_signal(%s): failed (%s)", symbol, exc)
-        return 0, "Insider signal unavailable", {}
+        log.warning("institutional: market FII/DII fetch failed (context only): %s", exc)
+    try:
+        historical = _fetch_historical_flows(sessions=10)
+    except Exception as exc:
+        log.warning("institutional: market flow history failed (context only): %s", exc)
+        historical = []
+    rows_10d = _build_flow_history(live, historical, sessions=10)
+    rows_5d = rows_10d[-5:]
+    fii_5d, dii_5d = _net_totals(rows_5d)
+    _market_cache.clear()
+    _market_cache.update({
+        "_ts": time.time(), "live": live, "rows_10d": rows_10d,
+        "fii_net_5d": fii_5d if rows_5d else None, "dii_net_5d": dii_5d if rows_5d else None,
+        "fii_buy_streak": _consecutive_direction(rows_5d, "fii_net", "buy"),
+        "sessions": len(rows_5d),
+    })
+    return _market_cache
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Scoring
+# Stock-level inputs
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _score_fii(rows_5d: list[dict]) -> tuple[int, str]:
-    """
-    FII score component — max ±30 pts.
-    Consistent 3+ day buying  = +30 pts (spec).
-    Consistent 3+ day selling = -30 pts (spec).
-    Otherwise scaled linearly by net flow direction.
-    """
-    if not rows_5d:
-        return 0, "No FII data available"
-
-    buy_streak  = _consecutive_direction(rows_5d, "fii_net", "buy")
-    sell_streak = _consecutive_direction(rows_5d, "fii_net", "sell")
-    fii_5d, _   = _net_totals(rows_5d)
-
-    if buy_streak >= 3:
-        score = 30
-        note  = f"FII buying {buy_streak} consecutive sessions (net ₹{fii_5d:.0f} Cr)"
-    elif sell_streak >= 3:
-        score = -30
-        note  = f"FII selling {sell_streak} consecutive sessions (net ₹{fii_5d:.0f} Cr)"
-    elif fii_5d > 0:
-        score = min(20, int(fii_5d / 50))   # +1 pt per ₹50 Cr, cap 20
-        note  = f"FII net buying ₹{fii_5d:.0f} Cr over {len(rows_5d)} sessions"
-    else:
-        score = max(-20, int(fii_5d / 50))
-        note  = f"FII net selling ₹{abs(fii_5d):.0f} Cr over {len(rows_5d)} sessions"
-
-    return max(-30, min(30, score)), note
+# Client types whose buying/selling counts as institutional (data/nse_archives.py)
+_INSTITUTIONS = ("FII", "MF", "INSURANCE", "BANK")
+_DEAL_WINDOW_DAYS = 30
+_DELIVERY_ROWS = 100            # ~ 5 months of trading days
 
 
-def _score_dii(rows_5d: list[dict], fii_score: int) -> tuple[int, str]:
-    """
-    DII score component — max 15 pts.
-    DII absorbing (buying while FII selling) = +15 pts (spec).
-    DII simply buying = +10 pts.
-    DII selling = 0 pts.
-    """
-    if not rows_5d:
-        return 0, "No DII data available"
-
-    _, dii_5d = _net_totals(rows_5d)
-    dii_buying = dii_5d > 0
-
-    if dii_buying and fii_score < 0:
-        score = 15
-        note  = f"DII absorbing FII selling (DII net ₹{dii_5d:.0f} Cr)"
-    elif dii_buying:
-        score = 10
-        note  = f"DII net buying ₹{dii_5d:.0f} Cr"
-    else:
-        score = 0
-        note  = f"DII net selling ₹{abs(dii_5d):.0f} Cr"
-
-    return score, note
+def _nse_symbol(symbol: str) -> str:
+    """NSE ticker for the archive tables. Brand names resolve through the symbol
+    map (IHCL → INDHOTEL, HITACHIENERGYINDIA → POWERINDIA); a BSE-only stock
+    keeps its code and simply has no NSE rows."""
+    base = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
+    try:
+        from data.symbol_map import YF_SYMBOL_MAP
+        mapped = YF_SYMBOL_MAP.get(base)
+    except Exception as exc:
+        log.warning("institutional: symbol map unavailable (%s)", exc)
+        mapped = None
+    if mapped and mapped.endswith(".NS"):
+        return mapped[:-3]
+    return base
 
 
-def _score_bulk_deals(deals: list[dict], symbol: str) -> tuple[int, str]:
-    """
-    Bulk/block deal component — max ±20 pts.
-    Large institutional buys = positive; large sells = negative.
-    MF involvement weighted slightly higher.
-    """
-    if not deals:
-        return 0, "No significant bulk deals found"
+def _db():
+    from data.candidate_ledger import get_client
+    return get_client()
 
-    buy_cr  = sum(d["value_cr"] for d in deals if d["side"] == "BUY")
-    sell_cr = sum(d["value_cr"] for d in deals if d["side"] == "SELL")
-    mf_buy  = sum(d["value_cr"] for d in deals if d["side"] == "BUY"  and d["is_mf"])
-    mf_sell = sum(d["value_cr"] for d in deals if d["side"] == "SELL" and d["is_mf"])
 
-    net_cr = buy_cr - sell_cr
-    score  = max(-20, min(20, int(net_cr / 50)))   # ±1 pt per ₹50 Cr
+def _fetch_deals(client, sym: str, today: date) -> Optional[list[dict]]:
+    """Institutional, non-round-trip bulk/block deals in the last 30 days; None if unreadable."""
+    if client is None:
+        return None
+    try:
+        since = (today - timedelta(days=_DEAL_WINDOW_DAYS)).isoformat()
+        return (client.table("bulk_block_deals")
+                .select("deal_date,kind,client_name,client_type,side,value_cr,round_trip")
+                .eq("symbol", sym).gte("deal_date", since)
+                .execute().data or [])
+    except Exception as exc:
+        log.warning("institutional(%s): bulk/block deals unreadable: %s", sym, exc)
+        return None
 
+
+def _fetch_delivery(client, sym: str) -> list[dict]:
+    """Latest ~100 trading days of delivery data, oldest first."""
+    if client is None:
+        return []
+    try:
+        rows = (client.table("stock_delivery_daily")
+                .select("trade_date,series,close,deliv_pct,turnover_lacs")
+                .eq("symbol", sym).in_("series", ["EQ", "BE", "BZ", "SM", "ST"])
+                .order("trade_date", desc=True).limit(_DELIVERY_ROWS)
+                .execute().data or [])
+        return list(reversed(rows))
+    except Exception as exc:
+        log.warning("institutional(%s): delivery history unreadable: %s", sym, exc)
+        return []
+
+
+def _fetch_ownership(symbol: str) -> dict:
+    """Quarterly FII/DII/promoter % from screener history (cached across agents)."""
+    try:
+        from data.fetchers import get_screener_history
+        h = get_screener_history(_nse_symbol(symbol)) or {}
+    except Exception as exc:
+        log.warning("institutional(%s): screener history failed: %s", symbol, exc)
+        return {}
+    return {"quarters": h.get("promoter_holding_quarters") or [],
+            "fii": h.get("fii_holding_history") or [],
+            "dii": h.get("dii_holding_history") or []}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Scoring — four stock-level parts around a neutral 50 (max 100, min 0)
+# ──────────────────────────────────────────────────────────────────────────────
+#   ownership trend   ±20   change in FII % + DII % (last quarter, last 4 quarters)
+#   bulk/block deals  ±12.5 net institutional ₹, in days of the stock's turnover
+#   delivery          ±10   20-day delivery % vs its 90-day level, signed by price
+#   promoter trend    ±7.5  ACCUMULATING / DISTRIBUTING (data/insider_signal.py)
+OWNERSHIP_MAX, DEALS_MAX, DELIVERY_MAX, PROMOTER_MAX = 20.0, 12.5, 10.0, 7.5
+
+
+def _clamp(x: float, lim: float) -> float:
+    return max(-lim, min(lim, x))
+
+
+def _vals(series: list) -> list[float]:
+    out = []
+    for v in series:
+        try:
+            out.append(float(v))
+        except (TypeError, ValueError):
+            out.append(None)
+    return out
+
+
+def _change(series: list, quarters_back: int) -> Optional[float]:
+    s = _vals(series)
+    if len(s) <= quarters_back or s[-1] is None or s[-1 - quarters_back] is None:
+        return None
+    return round(s[-1] - s[-1 - quarters_back], 2)
+
+
+def score_ownership(own: dict) -> dict:
+    """FII and DII % change. FII selling that DII absorbs nets to ~0 (neutral)."""
+    f1, d1 = _change(own.get("fii", []), 1), _change(own.get("dii", []), 1)
+    f4, d4 = _change(own.get("fii", []), 4), _change(own.get("dii", []), 4)
+    if f1 is None and d1 is None:
+        return {"available": False, "points": 0.0, "note": "No quarterly FII/DII history"}
+    c1 = (f1 or 0) + (d1 or 0)
+    c4 = (f4 or 0) + (d4 or 0) if (f4 is not None or d4 is not None) else 0.0
+    # +1 pp combined in a quarter → +8; +3 pp over a year → +9
+    pts = _clamp(_clamp(c1 * 8, 12) + _clamp(c4 * 3, 8), OWNERSHIP_MAX)
+    quarters = own.get("quarters") or []
+    latest = quarters[-1] if quarters else "latest quarter"
     parts = []
-    if buy_cr:
-        parts.append(f"institutional buy ₹{buy_cr:.0f} Cr")
-    if sell_cr:
-        parts.append(f"institutional sell ₹{sell_cr:.0f} Cr")
-    if mf_buy:
-        parts.append(f"MF buy ₹{mf_buy:.0f} Cr")
-    if mf_sell:
-        parts.append(f"MF sell ₹{mf_sell:.0f} Cr")
+    if f1 is not None:
+        parts.append(f"FII {'+' if f1 >= 0 else ''}{f1} pp")
+    if d1 is not None:
+        parts.append(f"DII {'+' if d1 >= 0 else ''}{d1} pp")
+    return {"available": True, "points": round(pts, 1), "fii_change_1q_pp": f1,
+            "dii_change_1q_pp": d1, "fii_change_4q_pp": f4, "dii_change_4q_pp": d4,
+            "fii_pct": _vals(own.get("fii", []))[-1] if own.get("fii") else None,
+            "dii_pct": _vals(own.get("dii", []))[-1] if own.get("dii") else None,
+            "quarter": latest,
+            "note": f"{latest}: {', '.join(parts)} vs the previous quarter"}
 
-    return score, "; ".join(parts) or "Bulk deals present"
+
+def _avg_turnover_cr(delivery: list[dict], n: int = 20) -> Optional[float]:
+    t = [float(r["turnover_lacs"]) / 100 for r in delivery[-n:] if r.get("turnover_lacs")]
+    return sum(t) / len(t) if t else None
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Danger & opportunity detection
-# ──────────────────────────────────────────────────────────────────────────────
+def score_deals(deals: Optional[list[dict]], delivery: list[dict]) -> dict:
+    """Net institutional ₹ (round trips excluded), scaled by the stock's daily turnover."""
+    if deals is None:
+        return {"available": False, "points": 0.0, "note": "bulk/block deal table unreadable"}
+    inst = [d for d in deals if d.get("client_type") in _INSTITUTIONS and not d.get("round_trip")]
+    buy = sum(float(d["value_cr"]) for d in inst if d["side"] == "BUY")
+    sell = sum(float(d["value_cr"]) for d in inst if d["side"] == "SELL")
+    net = round(buy - sell, 2)
+    by_type: dict[str, float] = {}
+    for d in inst:
+        sign = 1 if d["side"] == "BUY" else -1
+        by_type[d["client_type"]] = round(by_type.get(d["client_type"], 0) + sign * float(d["value_cr"]), 2)
+    if not inst:
+        return {"available": True, "points": 0.0, "net_cr": 0.0, "deals": 0, "by_type": {},
+                "note": f"No institutional bulk/block deals in {_DEAL_WINDOW_DAYS} days"}
+    adv = _avg_turnover_cr(delivery)
+    # net buying worth 2.5 days of normal turnover → full ±12.5
+    pts = _clamp(net / adv * 5, DEALS_MAX) if adv else _clamp(net / 20, DEALS_MAX)
+    who = ", ".join(f"{k} {'+' if v >= 0 else ''}{v:.0f} Cr" for k, v in sorted(by_type.items()))
+    return {"available": True, "points": round(pts, 1), "net_cr": net, "deals": len(inst),
+            "by_type": by_type, "avg_turnover_cr": round(adv, 2) if adv else None,
+            "note": f"Institutional deals in {_DEAL_WINDOW_DAYS} days: {who}"}
 
-def _detect_signals(
-    rows_5d: list[dict],
-    rows_10d: list[dict],
-    deals: list[dict],
-    promoter_pledging: Optional[float],
-) -> list[dict]:
-    """
-    Returns list of danger/opportunity signal dicts.
 
-    CRITICAL DANGER  (spec):
-        FII net sell > ₹500 Cr in 5 sessions
-        + MF exits detected in bulk deals
-        + promoter pledging rising (pledging > 20%)
+def score_delivery(delivery: list[dict]) -> dict:
+    """Rising delivery with rising price = accumulation; with falling price = distribution."""
+    pct = [float(r["deliv_pct"]) for r in delivery if r.get("deliv_pct") is not None]
+    closes = [float(r["close"]) for r in delivery if r.get("close")]
+    if len(pct) < 40 or len(closes) < 21:
+        return {"available": False, "points": 0.0,
+                "note": f"Only {len(pct)} days of delivery data (need 40)"}
+    d20 = sum(pct[-20:]) / 20
+    d90 = sum(pct[-90:]) / len(pct[-90:])
+    delta = round(d20 - d90, 1)
+    move = round((closes[-1] / closes[-21] - 1) * 100, 1)
+    if delta < 2:
+        pts, read = 0.0, "no unusual delivery"
+    else:
+        pts = _clamp(delta * 0.5, DELIVERY_MAX) * (1 if move >= 0 else -1)
+        read = "accumulation" if move >= 0 else "distribution"
+    return {"available": True, "points": round(pts, 1), "deliv_pct_20d": round(d20, 1),
+            "deliv_pct_90d": round(d90, 1), "price_change_20d_pct": move, "reading": read,
+            "note": (f"Delivery {d20:.0f}% (20d) vs {d90:.0f}% (90d), price "
+                     f"{'+' if move >= 0 else ''}{move}% in 20 days: {read}")}
 
-    CRITICAL OPPORTUNITY (spec):
-        FII net buy > ₹1000 Cr in 10 sessions
-        + DII also buying (rare convergence)
-    """
+
+def _get_insider_signal(symbol: str) -> tuple[float, str, dict]:
+    """Promoter trend → ±7.5 (now symmetric: market FII flows no longer stand in for it)."""
+    try:
+        data = get_promoter_signal(symbol)
+    except Exception as exc:
+        log.warning("institutional(%s): promoter signal failed: %s", symbol, exc)
+        return 0.0, "Promoter signal unavailable", {}
+    sig = data.get("signal", "NEUTRAL")
+    pts = PROMOTER_MAX if sig == "ACCUMULATING" else -PROMOTER_MAX if sig == "DISTRIBUTING" else 0.0
+    return pts, f"Promoter {sig.lower()}: {data.get('note', '')}".strip(), data
+
+
+def _detect_signals(own: dict, deals: dict, delivery: dict,
+                    promoter_pledging: Optional[float]) -> list[dict]:
+    """Stock-level danger / opportunity flags."""
     signals: list[dict] = []
-
-    fii_5d,  dii_5d  = _net_totals(rows_5d)
-    fii_10d, dii_10d = _net_totals(rows_10d)
-
-    mf_sell_cr = sum(d["value_cr"] for d in deals if d["is_mf"] and d["side"] == "SELL")
-    mf_exit    = mf_sell_cr > 0
-
-    pledging_concern = (promoter_pledging is not None and promoter_pledging > 20)
-
-    # ── CRITICAL DANGER ───────────────────────────────────────────────────────
-    danger_triggers: list[str] = []
-    if fii_5d <= _FII_DANGER_5D_CR:
-        danger_triggers.append(
-            f"fii_net_sell_{abs(fii_5d):.0f}cr_5sessions"
-        )
-    if mf_exit:
-        danger_triggers.append(f"mf_exits_detected_{mf_sell_cr:.0f}cr")
-    if pledging_concern:
-        danger_triggers.append(
-            f"promoter_pledging_{promoter_pledging:.0f}pct_above_20"
-        )
-
-    if len(danger_triggers) >= 3:
-        signals.append({
-            "type":        "CRITICAL_DANGER",
-            "label":       "fii_sell_mf_exit_pledging_rising",
-            "fii_net_5d":  fii_5d,
-            "mf_sell_cr":  round(mf_sell_cr, 2),
-            "pledging":    promoter_pledging,
-            "triggers":    danger_triggers,
-            "description": (
-                f"FII sold ₹{abs(fii_5d):.0f} Cr in 5 sessions, "
-                f"MF exits ₹{mf_sell_cr:.0f} Cr, "
-                f"promoter pledging {promoter_pledging}%"
-            ),
-        })
-    elif len(danger_triggers) == 2:
-        signals.append({
-            "type":     "WARNING",
-            "label":    "partial_institutional_danger",
-            "triggers": danger_triggers,
-            "description": "2 of 3 institutional danger triggers active",
-        })
-    elif len(danger_triggers) == 1:
-        signals.append({
-            "type":     "WATCH",
-            "label":    "single_institutional_concern",
-            "triggers": danger_triggers,
-            "description": f"Monitoring: {danger_triggers[0]}",
-        })
-
-    # ── CRITICAL OPPORTUNITY ─────────────────────────────────────────────────
-    if fii_10d >= _FII_OPPTY_10D_CR and dii_10d > 0:
-        signals.append({
-            "type":        "CRITICAL_OPPORTUNITY",
-            "label":       "fii_dii_convergence_buying",
-            "fii_net_10d": fii_10d,
-            "dii_net_10d": dii_10d,
-            "description": (
-                f"Rare convergence: FII bought ₹{fii_10d:.0f} Cr + "
-                f"DII bought ₹{dii_10d:.0f} Cr over 10 sessions"
-            ),
-        })
-
+    c1 = (own.get("fii_change_1q_pp") or 0) + (own.get("dii_change_1q_pp") or 0)
+    triggers = []
+    if own.get("available") and c1 <= -1.5:
+        triggers.append(f"institutions_cut_{abs(c1):.1f}pp_last_quarter")
+    if deals.get("available") and (deals.get("net_cr") or 0) < 0:
+        triggers.append(f"institutional_net_selling_{abs(deals['net_cr']):.0f}cr_30d")
+    if promoter_pledging is not None and promoter_pledging > 20:
+        triggers.append(f"promoter_pledging_{promoter_pledging:.0f}pct_above_20")
+    if delivery.get("reading") == "distribution":
+        triggers.append("high_delivery_on_falling_price")
+    if len(triggers) >= 3:
+        signals.append({"type": "CRITICAL_DANGER", "label": "institutional_exit",
+                        "triggers": triggers,
+                        "description": "Institutions reducing: " + ", ".join(triggers)})
+    elif len(triggers) == 2:
+        signals.append({"type": "WARNING", "label": "partial_institutional_danger",
+                        "triggers": triggers, "description": "2 institutional danger triggers active"})
+    elif triggers:
+        signals.append({"type": "WATCH", "label": "single_institutional_concern",
+                        "triggers": triggers, "description": f"Monitoring: {triggers[0]}"})
+    f1, d1 = own.get("fii_change_1q_pp"), own.get("dii_change_1q_pp")
+    if (f1 or 0) >= 0.5 and (d1 or 0) >= 0.5 and delivery.get("reading") == "accumulation":
+        signals.append({"type": "CRITICAL_OPPORTUNITY", "label": "fii_dii_both_adding",
+                        "description": (f"FII +{f1} pp and DII +{d1} pp last quarter, with "
+                                        f"delivery-backed accumulation")})
     return signals
 
 
@@ -668,217 +502,60 @@ def _detect_signals(
 # Public entry point
 # ──────────────────────────────────────────────────────────────────────────────
 
-def analyse(
-    symbol: str,
-    promoter_pledging: Optional[float] = None,
-) -> dict:
+def analyse(symbol: str, promoter_pledging: Optional[float] = None) -> dict:
     """
-    Run institutional flow analysis for a single NSE/BSE symbol.
+    Stock-level institutional activity for one NSE symbol.
 
-    Args:
-        symbol:             NSE ticker, e.g. "RELIANCE", "TCS.NS"
-        promoter_pledging:  % of promoter shares pledged (from fundamental agent)
+    Score = 50 + ownership trend (±20) + bulk/block deals (±12.5) + delivery (±10)
+    + promoter trend (±7.5), clamped to 0–100. Market-wide FII/DII flows are
+    reported in detail.market_flows (and fii_net_5d / dii_net_5d / today_*) as
+    context and for the institutional_flows table — they do not move the score.
 
-    Returns:
-        {
-            signal:         str   — STRONG_BUY | BUY | HOLD | AVOID | SELL | NO_DATA
-            score:          int   — net score (FII ±30 + DII 0–15 + bulk ±20; normalised 0–100)
-            detail:         dict  — sub-scores, streaks, deal summary
-            fii_net_5d:     float — FII net flow last 5 sessions (₹ Cr)
-            dii_net_5d:     float — DII net flow last 5 sessions (₹ Cr)
-            bulk_deals:     list  — significant deals (≥ ₹25 Cr)
-            danger_signals: list  — CRITICAL_DANGER / CRITICAL_OPPORTUNITY / WARNING / WATCH
-            data_sources:   list[str]
-            agent_name:     str   — "institutional"
-        }
+    data_quality: FULL (ownership + delivery) | PARTIAL (one of them) | NO_DATA.
+    NO_DATA → signal NO_DATA, score 50: a data gap is not a bearish signal.
     """
+    sym = _nse_symbol(symbol)
+    today = date.today()
     data_sources: list[str] = []
 
-    # ── 1. Live FII/DII ───────────────────────────────────────────────────────
-    live = get_nse_fii_dii()
-    if live:
-        data_sources.append("nse_fii_dii_live")
-        try:
-            _store_flow(
-                live.get("date", date.today().isoformat()),
-                live["fii_net"],
-                live["dii_net"],
-            )
-        except Exception:
-            pass
+    client = _db()
+    own = score_ownership(_fetch_ownership(symbol))
+    delivery_rows = _fetch_delivery(client, sym)
+    deals = score_deals(_fetch_deals(client, sym, today), delivery_rows)
+    delivery = score_delivery(delivery_rows)
+    promoter_pts, promoter_note, promoter_raw = _get_insider_signal(symbol)
+    market = _market_flows()
 
-    # ── 2. Historical flows from Supabase ─────────────────────────────────────
-    try:
-        historical = _fetch_historical_flows(sessions=10)
-    except Exception as exc:
-        log.warning("Historical flow fetch failed (non-critical): %s", exc)
-        historical = []
-    if historical:
-        data_sources.append("supabase_flow_history")
+    if own["available"]:
+        data_sources.append("screener_shareholding")
+    if delivery["available"]:
+        data_sources.append("nse_delivery")
+    if deals["available"]:
+        data_sources.append("nse_bulk_block_deals")
+    if promoter_raw:
+        data_sources.append("insider_promoter_signal")
+    if market.get("sessions"):
+        data_sources.append("nse_fii_dii_market_context")
 
-    rows_10d = _build_flow_history(live, historical, sessions=10)
-    rows_5d  = rows_10d[-5:]
-
-    if not rows_5d and not live:
-        return {
-            "signal":         "NO_DATA",
-            "score":          50,
-            "detail":         {"error": "No FII/DII data available"},
-            "fii_net_5d":     None,
-            "dii_net_5d":     None,
-            "bulk_deals":     [],
-            "danger_signals": [],
-            "data_sources":   [],
-            "agent_name":     AGENT_NAME,
-        }
-
-    # ── 2a. Data completeness check ──────────────────────────────────────────
-    _fii_net_latest = live.get("fii_net") if live else (rows_5d[-1].get("fii_net") if rows_5d else None)
-    _dii_net_latest = live.get("dii_net") if live else (rows_5d[-1].get("dii_net") if rows_5d else None)
-    _snapshot = {
-        "fii_net":      _fii_net_latest,
-        "dii_net":      _dii_net_latest,
-        "data_quality": "FULL" if live else ("PARTIAL" if rows_5d else "NO_DATA"),
-    }
-    _chk = _dcv.validate(_snapshot, "institutional")
-    if not _chk.is_sufficient:
-        return insufficient_data_result("institutional", _chk,
-                                        data_sources=data_sources,
-                                        fii_net_5d=None,
-                                        dii_net_5d=None,
-                                        bulk_deals=[],
-                                        danger_signals=[],
-                                        data_quality="NO_DATA",
-                                        data_unavailable_note=_chk.summary())
-
-    fii_net_5d, dii_net_5d   = _net_totals(rows_5d)
-    fii_net_10d, dii_net_10d = _net_totals(rows_10d)
-
-    # ── 3. Bulk / block deals ─────────────────────────────────────────────────
-    bulk_deals = _fetch_bulk_deals(symbol, days=30)
-    yf_inst: dict = {}
-    if bulk_deals:
-        data_sources.append("nse_bulk_deals")
-    else:
-        # NSE bulk-deal API blocked → fall back to yfinance institutional holders
-        # This is a quarterly snapshot (not daily flows) used only for narrative;
-        # it adds a small ±5pt score nudge based on institutional ownership level.
-        yf_inst = _fetch_yf_institutional_holders(symbol)
-        if yf_inst:
-            data_sources.append("yfinance_institutional")
-
-    # ── Data quality tier ─────────────────────────────────────────────────────
-    # Used to decide whether a score of 50 (neutral) should be forced.
-    # Absence of data ≠ bearish signal — explicitly label the gap.
-    nse_flow_available = bool(rows_5d)
-    nse_bulk_available = bool(bulk_deals)
-    yf_pct_available   = bool(yf_inst and yf_inst.get("pct_institutions") is not None
-                               and yf_inst["pct_institutions"] > 0)
-
-    if nse_flow_available and nse_bulk_available:
+    if own["available"] and delivery["available"]:
         data_quality = "FULL"
-    elif nse_flow_available:
-        data_quality = "PARTIAL"          # FII/DII ok, bulk deals blocked
-    elif yf_pct_available:
-        data_quality = "SNAPSHOT_ONLY"    # only yfinance quarterly snapshot
+    elif own["available"] or delivery["available"]:
+        data_quality = "PARTIAL"
     else:
         data_quality = "NO_DATA"
 
-    # ── 4. Score ──────────────────────────────────────────────────────────────
-    fii_score,  fii_note  = _score_fii(rows_5d)
-    dii_score,  dii_note  = _score_dii(rows_5d, fii_score)
-    bulk_score, bulk_note = _score_bulk_deals(bulk_deals, symbol)
+    raw = own["points"] + deals["points"] + delivery["points"] + promoter_pts
+    total_score = 50 if data_quality == "NO_DATA" else int(round(max(0, min(100, 50 + raw))))
 
-    # P3-C-P6: insider / SAST signal (+8 pts for ACCUMULATING, 0 otherwise)
-    insider_pts, insider_note, insider_raw = _get_insider_signal(symbol)
-    if insider_pts > 0:
-        data_sources.append("insider_promoter_signal")
-        log.debug("institutional(%s): insider +%d pts (%s)", symbol, insider_pts, insider_raw.get("signal"))
+    danger_signals = _detect_signals(own, deals, delivery, promoter_pledging)
+    critical_danger = any(s["type"] == "CRITICAL_DANGER" for s in danger_signals)
+    critical_oppty = any(s["type"] == "CRITICAL_OPPORTUNITY" for s in danger_signals)
 
-    # yfinance snapshot nudge — POSITIVE only.
-    #
-    # Rationale for NO negative nudge:
-    #   0% institutional ownership is AMBIGUOUS — it could mean:
-    #     (a) yfinance data unavailable for this ticker
-    #     (b) small-cap not yet on institutional radar (neutral, not bearish)
-    #   Penalising ambiguous data violates "data gap = neutral" principle.
-    #   We only add a positive signal when institutions are *confirmed* present.
-    yf_nudge      = 0
-    yf_nudge_note = ""
-    if yf_inst and not bulk_deals:
-        pct = yf_inst.get("pct_institutions")
-        if pct is not None and pct > 0:
-            if pct >= 20:
-                yf_nudge      = 5
-                yf_nudge_note = f"Strong institutional ownership {pct:.1f}% (yfinance snapshot)"
-            elif pct >= 5:
-                yf_nudge      = 2
-                yf_nudge_note = f"Moderate institutional ownership {pct:.1f}% (yfinance snapshot)"
-            else:
-                # 0 < pct < 5: token holding — informational only, no score impact
-                yf_nudge_note = (
-                    f"Minimal institutional ownership {pct:.1f}% (yfinance snapshot); "
-                    "insufficient to signal direction"
-                )
-        else:
-            # pct = 0 or None: ambiguous — do not penalise
-            yf_nudge_note = (
-                "Institutional ownership data unavailable or 0% (yfinance snapshot). "
-                "Treated as neutral — absence of data is not a bearish signal."
-            )
-
-    # ── Normalise to 0–100 ────────────────────────────────────────────────────
-    # Formula centres at exactly 50 when raw_score = 0:
-    #   raw range: [-50, 73]  →  offset = 57.5, span = 130.5
-    #   (P3-C-P6 adds insider_pts ≤ +8, so upper bound is 65+8=73)
-    #   We keep offset=57.5/span=115 for backward compatibility;
-    #   the +8 insider bonus maps to +6.9 normalised — appropriate weight.
-    #
-    # OVERRIDE to 50 when no real flow data existed — data gap must not
-    # produce a sub-50 (negative-leaning) score.
-    raw_score = fii_score + dii_score + bulk_score + yf_nudge + insider_pts
-
-    data_unavailable_note = ""
-    if data_quality == "NO_DATA":
-        normalised = 50
-        data_unavailable_note = (
-            "NSE FII/DII API and bulk-deal API both unavailable; "
-            "yfinance institutional snapshot also returned no data. "
-            "Score forced to 50 (neutral). Do NOT interpret as bearish."
-        )
-    elif data_quality == "SNAPSHOT_ONLY":
-        # Only quarterly snapshot — no flow signal; score the snapshot nudge
-        # around the neutral midpoint
-        normalised = 50 + yf_nudge
-        data_unavailable_note = (
-            "NSE real-time data unavailable. Score based solely on "
-            "yfinance quarterly institutional ownership snapshot."
-        )
-    else:
-        normalised = round((raw_score + 57.5) / 115 * 100)
-
-    total_score = max(0, min(100, normalised))
-
-    # ── 5. Danger / opportunity signals ───────────────────────────────────────
-    danger_signals = _detect_signals(rows_5d, rows_10d, bulk_deals, promoter_pledging)
-
-    # ── 6. Signal ─────────────────────────────────────────────────────────────
-    has_critical_danger = any(
-        s["type"] == "CRITICAL_DANGER" for s in danger_signals
-    )
-    has_critical_oppty = any(
-        s["type"] == "CRITICAL_OPPORTUNITY" for s in danger_signals
-    )
-
-    # When no real-time flow data was available, emit NO_DATA so the
-    # synthesiser writes "insufficient data" — not "weak institutional signal".
-    # Critical danger/opportunity override even with missing data (they use
-    # promoter pledging or historical signals that don't need live NSE).
-    if data_quality == "NO_DATA" and not has_critical_danger and not has_critical_oppty:
+    if data_quality == "NO_DATA" and not critical_danger:
         signal = "NO_DATA"
-    elif has_critical_danger:
+    elif critical_danger:
         signal = "SELL"
-    elif has_critical_oppty or total_score >= 72:
+    elif critical_oppty or total_score >= 72:
         signal = "STRONG_BUY"
     elif total_score >= 55:
         signal = "BUY"
@@ -889,104 +566,54 @@ def analyse(
     else:
         signal = "SELL"
 
-    # ── 7. Build detail ───────────────────────────────────────────────────────
-    buy_streak  = _consecutive_direction(rows_5d, "fii_net", "buy")
-    sell_streak = _consecutive_direction(rows_5d, "fii_net", "sell")
-    dii_buy_streak = _consecutive_direction(rows_5d, "dii_net", "buy")
-
-    mf_deals = [d for d in bulk_deals if d["is_mf"]]
-
+    live = market.get("live")
     detail = {
-        "fii": {
-            "score":         fii_score,
-            "net_5d_cr":     fii_net_5d,
-            "net_10d_cr":    fii_net_10d,
-            "buy_streak":    buy_streak,
-            "sell_streak":   sell_streak,
-            "sessions_used": len(rows_5d),
-            "notes":         fii_note,
-        },
-        "dii": {
-            "score":         dii_score,
-            "net_5d_cr":     dii_net_5d,
-            "net_10d_cr":    dii_net_10d,
-            "buy_streak":    dii_buy_streak,
-            "notes":         dii_note,
-        },
-        "bulk_deals": {
-            "score":         bulk_score,
-            "total_deals":   len(bulk_deals),
-            "mf_deals":      len(mf_deals),
-            "buy_value_cr":  round(sum(d["value_cr"] for d in bulk_deals if d["side"] == "BUY"), 2),
-            "sell_value_cr": round(sum(d["value_cr"] for d in bulk_deals if d["side"] == "SELL"), 2),
-            "notes":         bulk_note,
-        },
-        "institutional_snapshot": {
-            # Populated only when NSE bulk-deal API is unavailable;
-            # quarterly data from yfinance — different semantic to daily flows
-            "pct_institutions": yf_inst.get("pct_institutions"),
-            "top_holders":      yf_inst.get("top_holders", []),
-            "notes":            yf_nudge_note,
-            "nudge_score":      yf_nudge,
-        } if yf_inst else None,
-        "raw_score":        raw_score,
-        "sessions_history": len(rows_10d),
-        # P3-C-P6: insider / promoter signal
-        "insider": {
-            "signal":           insider_raw.get("signal", "NEUTRAL"),
-            "score_adjustment": insider_pts,
-            "current_holding":  insider_raw.get("current_holding"),
-            "change_1y":        insider_raw.get("change_1y"),
-            "change_3y":        insider_raw.get("change_3y"),
-            "source":           insider_raw.get("source", "none"),
-            "note":             insider_note,
+        "ownership": own,
+        "deals": deals,
+        "delivery": delivery,
+        "promoter": {"points": promoter_pts, "signal": promoter_raw.get("signal", "NEUTRAL"),
+                     "current_holding": promoter_raw.get("current_holding"),
+                     "change_1y": promoter_raw.get("change_1y"), "note": promoter_note},
+        "raw_points": round(raw, 1),
+        "market_flows": {   # context only — identical for every stock, not scored
+            "fii_net_5d_cr": market.get("fii_net_5d"), "dii_net_5d_cr": market.get("dii_net_5d"),
+            "fii_buy_streak": market.get("fii_buy_streak"), "sessions": market.get("sessions"),
         },
     }
-
     result = {
-        "signal":                signal,
-        "score":                 total_score,
-        "detail":                detail,
-        "fii_net_5d":            fii_net_5d,
-        "dii_net_5d":            dii_net_5d,
-        "bulk_deals":            bulk_deals,
-        "danger_signals":        danger_signals,
-        "data_sources":          list(dict.fromkeys(data_sources)),
-        # ── Data quality metadata ─────────────────────────────────────────────
-        # Synthesiser MUST use these fields to avoid misreading data gaps.
-        #   FULL           — NSE FII/DII + bulk deals both available
-        #   PARTIAL        — FII/DII available, bulk-deal API blocked
-        #   SNAPSHOT_ONLY  — only yfinance quarterly ownership snapshot
-        #   NO_DATA        — nothing available; score = 50 (neutral by design)
-        "data_quality":          data_quality,
-        "data_unavailable_note": data_unavailable_note,
-        "agent_name":            AGENT_NAME,
-        # ── Today's individual live values (for DB writer) ────────────────────
-        # Exposed so the orchestrator can call _save_institutional_flows() once
-        # per run using these values rather than the 5-day aggregates above.
-        "today_fii_net":  live["fii_net"]        if live else None,
-        "today_dii_net":  live["dii_net"]        if live else None,
-        "today_fii_buy":  live.get("fii_buy")    if live else None,
-        "today_fii_sell": live.get("fii_sell")   if live else None,
-        "today_date":     live.get("date", date.today().isoformat()) if live else date.today().isoformat(),
+        "signal": signal,
+        "score": total_score,
+        "detail": detail,
+        # stock-level headline numbers (read by discovery's upside narrative)
+        "fii_change_1q_pp": own.get("fii_change_1q_pp"),
+        "dii_change_1q_pp": own.get("dii_change_1q_pp"),
+        "inst_deal_net_cr_30d": deals.get("net_cr"),
+        # market context (unchanged keys; not scored)
+        "fii_net_5d": market.get("fii_net_5d"),
+        "dii_net_5d": market.get("dii_net_5d"),
+        "danger_signals": danger_signals,
+        "data_sources": data_sources,
+        "data_quality": data_quality,
+        "data_unavailable_note": ("No quarterly ownership history and under 40 days of delivery "
+                                  "data — score held at 50; not a bearish signal."
+                                  if data_quality == "NO_DATA" else ""),
+        "agent_name": AGENT_NAME,
+        # today's market values for the orchestrator's institutional_flows write
+        "today_fii_net":  live["fii_net"] if live else None,
+        "today_dii_net":  live["dii_net"] if live else None,
+        "today_fii_buy":  live.get("fii_buy") if live else None,
+        "today_fii_sell": live.get("fii_sell") if live else None,
+        "today_date":     live.get("date", today.isoformat()) if live else today.isoformat(),
     }
 
     try:
         _write_agent_performance()
     except Exception as exc:
         log.warning("Persisting agent run failed (non-critical): %s", exc)
-
     return result
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-
 if __name__ == "__main__":
     import json
-
     sym = sys.argv[1] if len(sys.argv) > 1 else "RELIANCE"
-    print(f"\nAnalysing institutional flows for {sym} …\n")
-    out = analyse(sym)
-    display = {k: v for k, v in out.items() if k != "bulk_deals"}
-    display["bulk_deals_count"] = len(out["bulk_deals"])
-    print(json.dumps(display, indent=2, default=str))
+    print(json.dumps(analyse(sym), indent=2, default=str))

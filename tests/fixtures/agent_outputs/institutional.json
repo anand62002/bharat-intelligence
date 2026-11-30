@@ -1,68 +1,66 @@
 {
   "_recorded": {
     "by": "scripts/record_agent_fixtures.py",
-    "date": "2026-11-16",
+    "date": "2026-11-30",
     "symbol": "TITAN"
   },
   "agent_name": "institutional",
-  "bulk_deals": [],
   "danger_signals": [],
   "data_quality": "PARTIAL",
   "data_sources": [
-    "nse_fii_dii_live",
-    "yfinance_institutional"
+    "screener_shareholding",
+    "insider_promoter_signal",
+    "nse_fii_dii_market_context"
   ],
   "data_unavailable_note": "",
   "detail": {
-    "bulk_deals": {
-      "buy_value_cr": 0,
-      "mf_deals": 0,
-      "notes": "No significant bulk deals found",
-      "score": 0,
-      "sell_value_cr": 0,
-      "total_deals": 0
+    "deals": {
+      "available": false,
+      "note": "bulk/block deal table unreadable",
+      "points": 0.0
     },
-    "dii": {
-      "buy_streak": 0,
-      "net_10d_cr": -2253.58,
-      "net_5d_cr": -2253.58,
-      "notes": "DII net selling \u20b92254 Cr",
-      "score": 0
+    "delivery": {
+      "available": false,
+      "note": "Only 0 days of delivery data (need 40)",
+      "points": 0.0
     },
-    "fii": {
-      "buy_streak": 1,
-      "net_10d_cr": 5736.55,
-      "net_5d_cr": 5736.55,
-      "notes": "FII net buying \u20b95737 Cr over 1 sessions",
-      "score": 20,
-      "sell_streak": 0,
-      "sessions_used": 1
+    "market_flows": {
+      "dii_net_5d_cr": -2305.55,
+      "fii_buy_streak": 1,
+      "fii_net_5d_cr": 6305.37,
+      "sessions": 1
     },
-    "insider": {
+    "ownership": {
+      "available": true,
+      "dii_change_1q_pp": -0.73,
+      "dii_change_4q_pp": 0.43,
+      "dii_pct": 14.42,
+      "fii_change_1q_pp": 0.98,
+      "fii_change_4q_pp": 0.26,
+      "fii_pct": 16.37,
+      "note": "Sep 2026: FII +0.98 pp, DII -0.73 pp vs the previous quarter",
+      "points": 4.1,
+      "quarter": "Sep 2026"
+    },
+    "promoter": {
       "change_1y": null,
-      "change_3y": null,
       "current_holding": 52.9,
-      "note": "Insider NEUTRAL: Promoter holding 52.9% (snapshot, no trend data)",
-      "score_adjustment": 0,
-      "signal": "NEUTRAL",
-      "source": "screener_snapshot"
+      "note": "Promoter neutral: Promoter holding 52.9% (snapshot, no trend data)",
+      "points": 0.0,
+      "signal": "NEUTRAL"
     },
-    "institutional_snapshot": {
-      "notes": "Institutional ownership data unavailable or 0% (yfinance snapshot). Treated as neutral \u2014 absence of data is not a bearish signal.",
-      "nudge_score": 0,
-      "pct_institutions": 0.0,
-      "top_holders": []
-    },
-    "raw_score": 20,
-    "sessions_history": 1
+    "raw_points": 4.1
   },
-  "dii_net_5d": -2253.58,
-  "fii_net_5d": 5736.55,
-  "score": 67,
-  "signal": "BUY",
-  "today_date": "13-Nov-2026",
-  "today_dii_net": -2253.58,
+  "dii_change_1q_pp": -0.73,
+  "dii_net_5d": -2305.55,
+  "fii_change_1q_pp": 0.98,
+  "fii_net_5d": 6305.37,
+  "inst_deal_net_cr_30d": null,
+  "score": 54,
+  "signal": "HOLD",
+  "today_date": "30-Nov-2026",
+  "today_dii_net": -2305.55,
   "today_fii_buy": null,
-  "today_fii_net": 5736.55,
+  "today_fii_net": 6305.37,
   "today_fii_sell": null
 }

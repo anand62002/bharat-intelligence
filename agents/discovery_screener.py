@@ -943,11 +943,13 @@ def _upside_basis(symbol: str, agent_results: dict, tier: str) -> str:
 
     # Sentence 2: Technical / institutional confirmation
     t_signal  = tech.get("signal", "NO_DATA")
-    fii_net5d = inst.get("fii_net_5d", 0) or 0
-    if t_signal in ("STRONG_BUY", "BUY") and fii_net5d > 0:
+    # Stock-level: change in this company's FII + DII holding last quarter (was the
+    # market-wide 5-session FII flow, identical for every stock).
+    inst_1q = (inst.get("fii_change_1q_pp") or 0) + (inst.get("dii_change_1q_pp") or 0)
+    if t_signal in ("STRONG_BUY", "BUY") and inst_1q > 0:
         s2 = (
             f"Technical structure shows a {t_signal.replace('_', ' ').title()} setup"
-            f" with FII net buying of ₹{fii_net5d:,.0f} Cr over 5 sessions confirming institutional interest."
+            f" with FIIs and DIIs raising their combined stake by {inst_1q:.1f} pp last quarter."
         )
     elif t_signal in ("STRONG_BUY", "BUY"):
         s2 = (
