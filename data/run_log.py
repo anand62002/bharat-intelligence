@@ -50,7 +50,17 @@ def log_daily_run(
     details: Optional[dict] = None,
     run_date: Optional[date] = None,
 ) -> bool:
-    """Insert one daily_runs row. Returns True if a row was written. Never raises."""
+    """Insert one daily_runs row. Returns True if a row was written. Never raises.
+
+    Adds details.source_health (data/source_health.py) — call/failure counts for
+    instrumented external sources during this run — unless the caller set it.
+    """
+    from data.source_health import current_snapshot
+    details = dict(details or {})
+    if "source_health" not in details:
+        snap = current_snapshot()
+        if snap:
+            details["source_health"] = snap
     base = {
         "run_date": (run_date or date.today()).isoformat(),
         "symbols_processed": int(symbols_processed),
@@ -198,10 +208,11 @@ def tracked_job(name: str, *, logs_own_row: bool = False) -> Callable:
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
             from data.llm_utils import llm_usage_scope
+            from data.source_health import source_health_scope
             started = time.monotonic()
             result: Any = None
             exc_text: Optional[str] = None
-            with llm_usage_scope() as usage:
+            with llm_usage_scope() as usage, source_health_scope() as health:
                 try:
                     result = fn(*args, **kwargs)
                 except Exception as exc:
@@ -230,6 +241,8 @@ def tracked_job(name: str, *, logs_own_row: bool = False) -> Callable:
                 return result
 
             details: dict = {"output": _trim(output), "llm_usage": usage.as_dict()}
+            if health:      # the scope has closed by now — pass its counts explicitly
+                details["source_health"] = health.as_dict()
             if exc_text:
                 details["error"] = exc_text[:500]
                 details["traceback"] = tb[-2000:]

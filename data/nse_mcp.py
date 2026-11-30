@@ -60,6 +60,18 @@ def _parse_reply(raw: str) -> dict:
 def call_tool(server: str, tool: str, arguments: Optional[dict] = None,
               timeout: float = TIMEOUT_S) -> Any:
     """Call one tool and return its decoded JSON result. Raises NSEMCPError."""
+    from data.source_health import record
+    started = time.monotonic()
+    try:
+        payload = _call_tool(server, tool, arguments, timeout)
+    except NSEMCPError as exc:
+        record("nse_mcp", False, f"{tool}: {exc}", (time.monotonic() - started) * 1000)
+        raise
+    record("nse_mcp", True, latency_ms=(time.monotonic() - started) * 1000)
+    return payload
+
+
+def _call_tool(server: str, tool: str, arguments: Optional[dict], timeout: float) -> Any:
     url = SERVERS[server]
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": tool, "arguments": arguments or {}}}).encode()

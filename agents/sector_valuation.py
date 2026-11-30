@@ -260,6 +260,8 @@ def _fetch_nse_all_index_pes() -> dict[str, float]:
     if time.time() < _nse_fail_until:          # failed recently — don't retry per sector
         return {}
 
+    from data.source_health import record
+    started = time.time()
     try:
         import requests
         session = requests.Session()
@@ -287,8 +289,11 @@ def _fetch_nse_all_index_pes() -> dict[str, float]:
             _nse_pe_cache  = result
             _nse_cache_exp = time.time() + _CACHE_TTL
             log.debug("NSE allIndices: fetched PE for %d indices", len(result))
+        record("nse_allindices", bool(result), None if result else "no index P/E in reply",
+               (time.time() - started) * 1000)
         return result
     except Exception as exc:
+        record("nse_allindices", False, exc, (time.time() - started) * 1000)
         _nse_fail_until = time.time() + _FAIL_COOLDOWN_S
         log.warning("NSE allIndices fetch failed (%s) — trying NSE MCP, then yfinance", exc)
         return {}

@@ -165,6 +165,44 @@ def _get_yesterday_regime(client, sector_key: str) -> Optional[str]:
 # Main snapshot function
 # ──────────────────────────────────────────────────────────────────────────────
 
+MCP_MAX_ABS_DIFF = 1.0   # P/E points; the two NSE sources agreed exactly on 2026-11-30
+
+
+def _crosscheck_nse_mcp() -> dict:
+    """
+    Once per snapshot, ask NSE MCP for index P/Es even when the allIndices API
+    worked, and compare the indices both return. MCP is otherwise only called
+    when allIndices fails, so without this we would not learn whether Railway
+    can reach it (or whether it agrees) until the day we need it. Recorded in
+    the run's details.source_health["nse_mcp_crosscheck"]. Never raises.
+    """
+    from data.source_health import record
+    try:
+        import agents.sector_valuation as sv
+        mcp = sv._fetch_mcp_index_pes()
+        api = dict(sv._nse_pe_cache)
+        common = sorted(set(mcp) & set(api))
+        diffs = {n: round(abs(mcp[n] - api[n]), 2) for n in common}
+        max_diff = max(diffs.values()) if diffs else None
+        if not mcp:
+            ok, err = False, "NSE MCP returned no index P/E"
+        elif max_diff is not None and max_diff > MCP_MAX_ABS_DIFF:
+            worst = max(diffs, key=diffs.get)
+            ok, err = False, f"{worst}: MCP {mcp[worst]} vs allIndices {api[worst]}"
+        else:
+            ok, err = True, None
+        record("nse_mcp_crosscheck", ok, err, mcp_indices=len(mcp), compared=len(common),
+               max_abs_diff=max_diff)
+        (log.info if ok else log.warning)(
+            "NSE MCP cross-check: %d MCP indices, %d compared, max |diff| %s%s",
+            len(mcp), len(common), max_diff, f" — {err}" if err else "")
+        return {"ok": ok, "compared": len(common), "max_abs_diff": max_diff, "error": err}
+    except Exception as exc:
+        record("nse_mcp_crosscheck", False, exc)
+        log.warning("NSE MCP cross-check failed: %s", exc)
+        return {"ok": False, "error": str(exc)}
+
+
 def run_snapshot(
     sectors:  Optional[list[str]] = None,
     dry_run:  bool = False,
@@ -242,6 +280,8 @@ def run_snapshot(
             msg = f"{sector_key}: {exc}"
             errors.append(msg)
             log.warning("sector_pe_tracker error for %s: %s", sector_key, exc)
+
+    _crosscheck_nse_mcp()
 
     result = SnapshotResult(
         snapshot_date    = today_str,

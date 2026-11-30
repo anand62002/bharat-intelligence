@@ -42,6 +42,13 @@ from scheduler.sector_pe_tracker import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_live_mcp_crosscheck():
+    """run_snapshot() cross-checks NSE MCP over HTTPS; unit tests stay offline."""
+    with patch("scheduler.sector_pe_tracker._crosscheck_nse_mcp", return_value={}):
+        yield
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Helpers
 # ──────────────────────────────────────────────────────────────────────────────
