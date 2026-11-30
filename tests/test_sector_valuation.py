@@ -39,6 +39,18 @@ from agents.sector_valuation import (
 )
 import agents.sector_valuation as sv_module
 
+# NSE MCP (the second index-P/E source) is a live HTTPS call; these unit tests
+# exercise the allIndices → yfinance paths, so keep it out of the way.
+_mcp_patch = patch.object(sv_module, "_fetch_mcp_index_pes", return_value={})
+
+
+def setUpModule():
+    _mcp_patch.start()
+
+
+def tearDownModule():
+    _mcp_patch.stop()
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Helpers

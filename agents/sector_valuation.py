@@ -254,9 +254,11 @@ def _fetch_nse_all_index_pes() -> dict[str, float]:
         dict mapping NSE index name → live PE (e.g. "NIFTY IT" → 32.5)
         Empty dict on any failure.
     """
-    global _nse_pe_cache, _nse_cache_exp
+    global _nse_pe_cache, _nse_cache_exp, _nse_fail_until
     if time.time() < _nse_cache_exp and _nse_pe_cache:
         return _nse_pe_cache
+    if time.time() < _nse_fail_until:          # failed recently — don't retry per sector
+        return {}
 
     try:
         import requests
@@ -287,8 +289,54 @@ def _fetch_nse_all_index_pes() -> dict[str, float]:
             log.debug("NSE allIndices: fetched PE for %d indices", len(result))
         return result
     except Exception as exc:
-        log.debug("NSE allIndices fetch failed: %s", exc)
+        _nse_fail_until = time.time() + _FAIL_COOLDOWN_S
+        log.warning("NSE allIndices fetch failed (%s) — trying NSE MCP, then yfinance", exc)
         return {}
+
+
+_FAIL_COOLDOWN_S = 600
+_nse_fail_until = 0.0
+_mcp_fail_until = 0.0
+_mcp_pe_cache: dict[str, float] = {}
+
+
+def _fetch_mcp_index_pes() -> dict[str, float]:
+    """Index P/Es from NSE's official MCP server (data/nse_mcp.py); {} on failure."""
+    global _mcp_fail_until, _mcp_pe_cache
+    if time.time() < _mcp_fail_until:
+        return {}
+    try:
+        from data.nse_mcp import index_pes
+        _mcp_pe_cache = index_pes()
+        return _mcp_pe_cache
+    except Exception as exc:
+        _mcp_fail_until = time.time() + _FAIL_COOLDOWN_S
+        log.warning("NSE MCP index P/E fetch failed: %s", exc)
+        return {}
+
+
+def _match_index_pe(sector_key: str, pes: dict[str, float]) -> Optional[float]:
+    for nse_name, sector_keys in _NSE_INDEX_TO_SECTOR.items():
+        if sector_key in sector_keys and nse_name in pes:
+            return pes[nse_name]
+    return None
+
+
+def _get_live_pe_with_source(sector_key: str) -> tuple[Optional[float], str]:
+    """
+    (live P/E, source). Priority: NSE allIndices API → NSE MCP index snapshot →
+    yfinance constituent median. Source "fallback_fair" when none answers.
+    """
+    pe = _match_index_pe(sector_key, _fetch_nse_all_index_pes())
+    if pe is not None:
+        return pe, "nse_api"
+    pe = _match_index_pe(sector_key, _fetch_mcp_index_pes())
+    if pe is not None:
+        return pe, "nse_mcp"
+    pe = _fetch_yf_constituent_pe(sector_key)
+    if pe is not None:
+        return pe, "yfinance_constituents"
+    return None, "fallback_fair"
 
 
 def _fetch_yf_constituent_pe(sector_key: str) -> Optional[float]:
@@ -328,18 +376,9 @@ def _fetch_yf_constituent_pe(sector_key: str) -> Optional[float]:
 def _get_live_pe_for_sector(sector_key: str) -> Optional[float]:
     """
     Return a live P/E estimate for the given sector key.
-    Priority: NSE allIndices API → yfinance constituent median → None.
+    Priority: NSE allIndices API → NSE MCP → yfinance constituent median → None.
     """
-    # Step 1: try NSE bulk fetch (one shared call for all sectors)
-    nse_pes = _fetch_nse_all_index_pes()
-    if nse_pes:
-        # Walk the index→sector mapping to find a match
-        for nse_name, sector_keys in _NSE_INDEX_TO_SECTOR.items():
-            if sector_key in sector_keys and nse_name in nse_pes:
-                return nse_pes[nse_name]
-
-    # Step 2: yfinance constituent median
-    return _fetch_yf_constituent_pe(sector_key)
+    return _get_live_pe_with_source(sector_key)[0]
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -415,7 +454,7 @@ def get_sector_regime(sector_key: str) -> dict:
           long_run_pe  — float or None; 5-year calibrated median
           deviation_pct— float or None; % deviation from long-run
           note         — human-readable summary
-          data_source  — "nse_api" | "yfinance_constituents" | "fallback_fair"
+          data_source  — "nse_api" | "nse_mcp" | "yfinance_constituents" | "fallback_fair"
 
     Always returns a valid dict (never raises).
     """
@@ -442,15 +481,16 @@ def get_sector_regime(sector_key: str) -> dict:
     try:
         live_pe = _get_live_pe_for_sector(sector_key)
         if live_pe is not None:
-            # Determine which source provided the data
-            nse_pes = _nse_pe_cache        # already populated by _get_live_pe_for_sector
-            nse_hit = any(
-                sector_key in sector_keys and nse_name in nse_pes
-                for nse_name, sector_keys in _NSE_INDEX_TO_SECTOR.items()
-            )
-            data_src = "nse_api" if nse_hit else "yfinance_constituents"
+            # Which source answered: the shared per-run caches say (tests patch
+            # _get_live_pe_for_sector and seed these caches).
+            if _match_index_pe(sector_key, _nse_pe_cache) is not None:
+                data_src = "nse_api"
+            elif _match_index_pe(sector_key, _mcp_pe_cache) is not None:
+                data_src = "nse_mcp"
+            else:
+                data_src = "yfinance_constituents"
     except Exception as exc:
-        log.debug("get_sector_regime: live PE fetch error for %s: %s", sector_key, exc)
+        log.warning("get_sector_regime: live PE fetch error for %s: %s", sector_key, exc)
 
     # ── Classify ──────────────────────────────────────────────────────────────
     if live_pe is None:
@@ -520,10 +560,12 @@ def get_live_sector_pe_map() -> dict[str, float]:
 
 def clear_cache() -> None:
     """Flush the in-process regime cache (useful in tests)."""
-    global _nse_pe_cache, _nse_cache_exp
+    global _nse_pe_cache, _nse_cache_exp, _nse_fail_until, _mcp_fail_until, _mcp_pe_cache
     _regime_cache.clear()
+    _mcp_pe_cache = {}
     _nse_pe_cache  = {}
     _nse_cache_exp = 0.0
+    _nse_fail_until = _mcp_fail_until = 0.0
 
 
 # ──────────────────────────────────────────────────────────────────────────────
