@@ -635,3 +635,192 @@
   tests: [tests/test_options_fetcher.py]
   rollback: "Revert the PR."
   effort_hours: 4
+
+# ──────────────── Stage 5 — methods borrowed from trading skills ────────────────
+# Source: review of public Claude trading/finance skills on 2026-12-13
+# (tradermonty/claude-trading-skills MIT, anthropics/financial-services Apache-2.0,
+#  Jakeschincariol/trader-skill MIT). Methods are re-implemented in our own code;
+# no third-party skill or script is installed or executed. Order: measure first
+# (025, 026), then gate (027), then holdings (028, 029), then new signals (030),
+# then interactive skills (031).
+
+- id: WP-025
+  title: "Measure whether our alpha is size, momentum or beta in disguise"
+  adr: ADR-006
+  why: "Calls stated at 90%+ beat the Nifty 10/25 times; before adding signals we need to know whether the alpha we do get is skill or exposure to small caps, momentum or high beta (tradermonty Residual Edge Analyzer)."
+  depends_on: []
+  risk: low
+  autonomy: auto
+  model: claude-sonnet-5-5
+  touches: [agents/residual_alpha.py, scripts/residual_alpha_report.py, scripts/build_architect_pack.py, tests/test_residual_alpha.py]
+  db_migration: null
+  prod_data_change: null
+  steps:
+    - "Add agents/residual_alpha.py with pure functions: characteristics(rows, price_history) and fit(rows) — OLS of alpha on characteristics known at entry, standard errors clustered by entry week (numpy only, same style as agents/shadow_model.py)."
+    - "Characteristics, each computed from data available on the entry date: log market cap (candidates.features or screener snapshot), 126-session prior return, 60-session beta to the Nifty, 20-day median turnover (stock_delivery_daily), sector dummies for sectors with >= 15 rows."
+    - "Datasets, reported separately: resolved recommendation_outcomes (alpha_t90, one call per symbol per 30 days), closed paper_portfolio_positions (alpha_pct), labelled candidates rows (alpha_t30, provisional)."
+    - "Report per dataset: n, distinct weeks, mean raw alpha with 90% interval, intercept (residual alpha) with 90% interval, each coefficient with interval, R²."
+    - "Refuse to fit below 60 rows or 6 weeks and say so (no silent empty report)."
+    - "Add scripts/residual_alpha_report.py (read-only; prints the report) and a 'Residual alpha' section to build_architect_pack.py."
+    - "Tests: synthetic rows where alpha = 2 × prior_return recover the coefficient and a zero intercept; clustered SE wider than naive SE on clustered data; refusal below the minimum."
+  acceptance:
+    - "pytest tests/test_residual_alpha.py passes"
+    - "python scripts/residual_alpha_report.py prints n, weeks, intercept and interval for at least the recommendation_outcomes dataset"
+    - "CURRENT_STATE.md contains the heading 'Residual alpha'"
+  tests: [tests/test_residual_alpha.py]
+  rollback: "Revert the PR; nothing reads the output."
+  effort_hours: 5
+
+- id: WP-026
+  title: "Label every closed call with why it won or lost"
+  adr: ADR-006
+  why: "outcome_tracker records HIT/MISS but not why; without a cause we cannot tell a bad thesis from bad timing or a falling market (tradermonty Signal Postmortem / Trade Performance Coach)."
+  depends_on: []
+  risk: low
+  autonomy: auto
+  model: claude-sonnet-5-5
+  touches: [agents/postmortem.py, scripts/build_architect_pack.py, api/main.py, tests/test_postmortem.py]
+  db_migration: null
+  prod_data_change: null
+  steps:
+    - "Add agents/postmortem.py::classify(outcome_row, path) -> {label, reason}; deterministic, no LLM. path = daily closes from entry to resolution."
+    - "Labels (first match wins): MARKET_DRAG (stock beat the Nifty but absolute return < 0), STOPPED_THEN_RECOVERED (stop touched, price at horizon above entry), THESIS_BROKE (thesis_status BROKEN at any review, or fundamental danger WARNING+ during the hold), TIMING (max favourable excursion >= +10% but alpha at horizon < 0), WORKED (alpha > 0), NO_EDGE (everything else)."
+    - "Compute on read from recommendation_outcomes + recommendations.metadata + HOLDING_REVIEW rows; nothing is persisted, so no migration."
+    - "Add counts by label and by source (discovery / portfolio) with n to the evidence pack, and 'postmortem' to GET /api/performance/outcomes rows."
+    - "Tests: one fixture per label; label precedence; missing path → label NO_DATA, never a guess."
+  acceptance:
+    - "pytest tests/test_postmortem.py passes"
+    - "CURRENT_STATE.md contains a 'Post-mortem' table whose counts sum to the resolved-outcome count"
+  tests: [tests/test_postmortem.py]
+  rollback: "Revert the PR."
+  effort_hours: 4
+
+- id: WP-027
+  title: "Add the exposure gate in shadow mode"
+  adr: ADR-009
+  why: "BUYs are decided one symbol at a time; nothing asks how much to deploy in this market, whether the book is in drawdown, or whether an order breaks a concentration/liquidity/earnings rule (tradermonty Exposure Coach, Drawdown Circuit Breaker, Pre-Trade Discipline Gate; trader-skill trader-risk)."
+  depends_on: [WP-025]
+  risk: medium
+  autonomy: review
+  model: claude-opus-5-5
+  touches: [agents/exposure_gate.py, data/decision_config.py, scheduler/orchestrator.py, agents/discovery_screener.py, data/candidate_ledger.py, scripts/build_architect_pack.py, tests/test_exposure_gate.py]
+  db_migration: null
+  prod_data_change: null
+  steps:
+    - "Add to data/decision_config.py: EXPOSURE_GATE_MODE = 'shadow' (values 'off' | 'shadow' | 'enforce'), and every threshold below as named constants (pre-registered in ADR-009; change only by PR)."
+    - "agents/exposure_gate.py::market_state(run_date) -> {ceiling_pct, drawdown_state, distribution_days, inputs}: regime from load_current_regime(); breadth from the regime row; distribution days = Nifty sessions in the last 25 down >= 0.2% on market turnover above the prior session, where market turnover = sum(turnover_lacs) per trade_date from stock_delivery_daily (yfinance ^NSEI volume is unreliable). Ceiling: 100% base, −20 per regime step below NEUTRAL, −10 per distribution day above 4, floor 20%."
+    - "drawdown_state from paper_portfolio_snapshots total_pnl and the latest portfolio_risk snapshot: peak-to-current drawdown >= 8% → COOLDOWN, >= 15% → HALTED, else TRADING_ALLOWED."
+    - "pretrade_check(rec, holdings, market) -> {verdict PASS|BLOCK, checks: [{name, status PASS|FAIL|UNKNOWN, detail}]}: earnings within 7 days (earnings_guard), liquidity tier LOW/ILLIQUID (impact_cost), sector weight after the trade > 30%, >= 2 holdings with 60-day correlation > 0.75, single position > 10% of book. Any FAIL → BLOCK; UNKNOWN is reported, not passed silently."
+    - "Call market_state once per run in the orchestrator and run_discovery; store market_state on daily_runs.details and pretrade_check on recommendations.metadata.exposure_gate and the candidate ledger features (deep rows)."
+    - "Shadow mode changes nothing else: assert in tests that action, size and paper positions are identical with the gate on and off."
+    - "Evidence pack: share of BUYs blocked, by check; PASS vs BLOCK labelled alpha with n and interval."
+    - "Tests: each check PASS/FAIL/UNKNOWN; distribution-day count on a fixture series; drawdown thresholds; shadow mode is a no-op on decisions; market_state failure logs WARNING and records gate UNAVAILABLE."
+  acceptance:
+    - "pytest tests/test_exposure_gate.py passes"
+    - "python -m agents.discovery_screener --no-save logs the market_state line and one gate verdict per deep-analysed symbol"
+    - "NEEDS-PROD: after one 06:00 and one 10:30 run, select count(*) from recommendations where created_at::date = current_date and metadata ? 'exposure_gate' equals the BUY count"
+  tests: [tests/test_exposure_gate.py]
+  rollback: "Set EXPOSURE_GATE_MODE = 'off' (skips the calls) or revert the PR."
+  effort_hours: 8
+
+- id: WP-028
+  title: "Write a testable thesis at entry and review holdings against it"
+  adr: ADR-007
+  why: "HOLDING_REVIEW marks thesis INTACT/WEAKENED/BROKEN from a fresh read each day; no thesis is written when the position opens, so BROKEN has nothing objective to break (tradermonty Trader Memory Core, anthropics thesis-tracker)."
+  depends_on: [WP-021]
+  risk: medium
+  autonomy: review
+  model: claude-opus-5-5
+  touches: [scheduler/decision.py, agents/discovery_screener.py, scheduler/orchestrator.py, api/main.py, tests/test_thesis_claims.py]
+  db_migration: null
+  prod_data_change: null
+  steps:
+    - "Add scheduler/decision.py::thesis_claims(agent_results) -> list of 2–4 claims {metric, op, threshold, source_agent, value_at_entry}, picked by rule from the bullish agents' own numbers (e.g. revenue_growth >= 0.8 × entry value, roce >= entry − 3 pts, price above EMA200, promoter holding not down > 2 pts). No LLM."
+    - "Save claims to recommendations.metadata.thesis_claims on every BUY and every new discovery call (insert path only; re-confirmations keep the original claims)."
+    - "Holdings: use the claims of the holding's linked_rec_id; if none, freeze claims from the first HOLDING_REVIEW and carry them forward in each review's metadata."
+    - "In review_holding(), evaluate each claim against today's agent data: thesis BROKEN when >= half the claims fail, WEAKENED when one fails, INTACT otherwise; keep the existing rule as the fallback when no claims exist, and say which rule was used in the reason."
+    - "GET /api/portfolio adds thesisClaims [{metric, threshold, today, status}]."
+    - "Tests: claims are built only from metrics present in agent output (contract fixtures); re-confirmation does not rewrite claims; claim evaluation drives the status; no-claims fallback unchanged."
+  acceptance:
+    - "pytest tests/test_thesis_claims.py tests/test_holdings_review.py passes"
+    - "NEEDS-PROD: after the next 06:00 run every live HOLDING_REVIEW row has metadata.thesis_claims or metadata.thesis_rule = 'fallback'"
+  tests: [tests/test_thesis_claims.py]
+  rollback: "Revert the PR; stored claims are ignored by the old code."
+  effort_hours: 7
+
+- id: WP-029
+  title: "One-page results note when a holding reports"
+  adr: ADR-001
+  why: "When a holding reports quarterly results the user gets nothing until the next agent run re-scores it; a short note on the numbers and the effect on its thesis is the core analyst deliverable (anthropics equity-research earnings-analysis / earnings-preview)."
+  depends_on: [WP-028]
+  risk: low
+  autonomy: review
+  model: claude-sonnet-5-5
+  touches: [data/fetchers.py, agents/results_note.py, worker.py, api/main.py, tests/test_results_note.py]
+  db_migration: null
+  prod_data_change: null
+  steps:
+    - "Extend get_screener_data's quarterly parse to return quarterly_results: last 5 quarters of sales, operating profit, PAT, EPS (the quarterly table is already read for revenue_growth_qoq)."
+    - "agents/results_note.py::build(holding): compute YoY and QoQ growth, margin change, and the WP-028 thesis claims re-evaluated — all in code. One Haiku call (HAIKU_MODEL, HAIKU_THINKING) writes <= 150 words from those numbers only; the note is rejected and replaced by a template if it contains a number not in the input (reuse the numerical grounding check)."
+    - "Trigger: daily job after the 18:45 archives for holdings whose earnings_calendar date is in the last 2 days and whose screener quarter is newer than the last note; store as a portfolio_alerts row (severity INFO, alert_type RESULTS_NOTE)."
+    - "GET /api/portfolio/alerts already returns it; no dashboard change required."
+    - "Tests: growth maths on fixture quarters; grounding rejection on an invented number; no duplicate note for the same quarter; no LLM key → template note."
+  acceptance:
+    - "pytest tests/test_results_note.py passes"
+    - "python -c 'import worker' succeeds and the schedule test lists the new job"
+    - "NEEDS-PROD: after the next results season a RESULTS_NOTE alert exists for each holding that reported"
+  tests: [tests/test_results_note.py]
+  rollback: "Remove the job from worker.py."
+  effort_hours: 6
+
+- id: WP-030
+  title: "Discovery filters for post-results drift and relative strength"
+  adr: ADR-002
+  why: "Two of the best-documented equity effects — drift after strong results and relative-strength leadership — are absent from the pre-screen (tradermonty PEAD Screener, Relative Strength Ranker)."
+  depends_on: [WP-025]
+  risk: medium
+  autonomy: review
+  model: claude-sonnet-5-5
+  touches: [agents/discovery_screener.py, data/nse_archives.py, tests/test_discovery_screener.py]
+  db_migration: null
+  prod_data_change: null
+  steps:
+    - "Precondition: stock_delivery_daily holds >= 130 sessions. If not, record NEEDS_HUMAN: run python -m data.nse_archives --backfill-delivery 200."
+    - "Relative strength: one query per slice for 126-session close-to-close returns of the whole NSE EQ universe from stock_delivery_daily; percentile rank each symbol. Filter 8 fires at >= 80th percentile."
+    - "Post-results drift: from earnings_calendar (results date within the last 60 days) and stock_delivery_daily: results-day return >= +4%, turnover >= 2× its 50-session median, and close today above the results-day low. Filter 9 fires when all three hold."
+    - "Record both raw values (rs_pct, pead_gap_pct, pead_days_since) in the candidate ledger features for every screened symbol, fired or not, so the ledger can evaluate them."
+    - "Keep the pass threshold at >= 4 filters; report in the run details how many passes each new filter contributed."
+    - "Tests: percentile on a fixture universe; PEAD fires/does not fire on fixture paths; missing history → feature null and filter not fired; query count per slice stays bounded."
+  acceptance:
+    - "pytest tests/test_discovery_screener.py passes"
+    - "python -m agents.discovery_screener --no-save logs counts for Filter 8 and Filter 9"
+    - "NEEDS-PROD: candidates rows from the next 10:30 run carry features.rs_pct for >= 90% of screened symbols"
+  tests: [tests/test_discovery_screener.py]
+  rollback: "Revert the PR; ledger rows keep the extra features harmlessly."
+  effort_hours: 6
+
+- id: WP-031
+  title: "Project skills for interactive review in Claude Code"
+  adr: null
+  why: "The owner reviews the book and plans trades interactively; four project skills that read our own API turn that into repeatable workflows, written the way the reviewed skill packs are (SKILL.md + scripts + references, draft for human sign-off, never place orders)."
+  depends_on: [WP-026, WP-027, WP-028]
+  risk: low
+  autonomy: review
+  model: claude-sonnet-5-5
+  touches: [.claude/skills/portfolio-review/SKILL.md, .claude/skills/pre-trade-check/SKILL.md, .claude/skills/trade-postmortem/SKILL.md, .claude/skills/market-brief/SKILL.md, scripts/skill_api.py, tests/test_skill_api.py]
+  db_migration: null
+  prod_data_change: null
+  steps:
+    - "scripts/skill_api.py: read-only CLI over the dashboard API (x-api-key from .env), subcommands portfolio, alerts, gate SYMBOL, postmortem, digest, regime; prints compact JSON. No writes, no broker calls."
+    - "portfolio-review: weekly review — exit signals, thesis claims failing, exposure vs ceiling, concentration; ends with a list of decisions for the owner."
+    - "pre-trade-check SYMBOL: runs POST /api/analyse plus the exposure-gate check and prints PASS/BLOCK with each failed check; states it is not advice and places no order."
+    - "trade-postmortem: summarises WP-026 labels for recent closed calls and what they imply for the rules."
+    - "market-brief: today's digest, regime, breadth, distribution days, exposure ceiling."
+    - "Each SKILL.md: name matches folder, description with trigger phrases, allowed-tools limited to Bash(python scripts/skill_api.py *) and Read; numbers only from the API output."
+    - "Tests: skill_api subcommands against a mocked API; a test that every SKILL.md has valid frontmatter and no allowed-tools beyond the list."
+  acceptance:
+    - "pytest tests/test_skill_api.py passes"
+    - "In Claude Code, /portfolio-review produces a review citing only figures present in skill_api output (manual check by the owner)"
+  tests: [tests/test_skill_api.py]
+  rollback: "Delete .claude/skills/ and scripts/skill_api.py."
+  effort_hours: 4

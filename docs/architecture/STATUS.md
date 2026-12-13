@@ -31,6 +31,13 @@ Plan: `workplan.yaml` · Review: `REVIEW.md` · Target: `TARGET_ARCHITECTURE.md`
 | WP-022 | MERGED | — (merged directly to main by owner; no PR) | 2026-11-21 | `/api/backtest/summary` returns strategy=technical_rule_only, survivorship_bias, caveat, worstTrade, alphaMeanOverStd (old keys kept); backtester docstrings corrected; dashboard panel relabelled + caveat shown |
 | WP-023 | MERGED | — (merged directly to main by owner; no PR) | 2026-11-21 | Pack reads runs by pipeline (orchestrator 9 / discovery 288, matches group-by), suppression per symbol analysed, Job ledger + Candidate ledger sections, paper book by source, n + 90% interval on every rate. Found + fixed: portfolio_risk never logged (NaN in output broke the ledger insert) |
 | WP-024 | MERGED | — (merged directly to main by owner; no PR) | 2026-11-21 | Breeze job, branch, module and deps removed; run_discovery_node deleted; CLAUDE.md corrected per REVIEW §4 + architecture-review section; EXECUTION_PLAN points to STATUS; ARCHITECTURE.md is a pointer; 2 stale docs deleted. Found: options run on VIX fallback daily (Trendlyne cookie) — needs owner |
+| WP-025 | TODO | — | — | Residual alpha: is our alpha size/momentum/beta? (Stage 5, from trading-skills review 2026-12-13) |
+| WP-026 | TODO | — | — | Post-mortem label on every closed call |
+| WP-027 | TODO | — | — | Exposure gate in shadow mode (ADR-009) |
+| WP-028 | TODO | — | — | Testable thesis claims at entry; holdings reviewed against them |
+| WP-029 | TODO | — | — | Results note when a holding reports |
+| WP-030 | TODO | — | — | Discovery Filters 8 (relative strength) and 9 (post-results drift) |
+| WP-031 | TODO | — | — | Project skills in .claude/skills for interactive review |
 
 ## WP-001 — production check output
 

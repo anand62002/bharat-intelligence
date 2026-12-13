@@ -831,6 +831,11 @@ executed as work packages. **Progress lives in `docs/architecture/STATUS.md`; th
   `db/contract.py` + `scripts/check_schema.py` catch schema drift; `tests/test_exception_policy.py` only
   lets the silent-handler allowlist shrink; `agents/contracts.py` + recorded fixtures catch consumers
   reading keys an agent doesn't emit; CI runs with dummy keys and a guard against live clients.
+- **Stage 5 (WP-025…WP-031, planned 2026-12-13):** methods borrowed from public Claude trading/finance skills
+  (tradermonty/claude-trading-skills, anthropics/financial-services, trader-skill) and re-implemented in our code —
+  no third-party skill is installed. Residual-alpha regression, post-mortem labels, an exposure gate in shadow mode
+  (ADR-009: ceiling + drawdown state + PASS/BLOCK pre-trade check, `EXPOSURE_GATE_MODE`), testable thesis claims at
+  entry, results notes, discovery Filters 8 (relative strength) / 9 (post-results drift), project skills in `.claude/skills/`.
 - **Evidence pack:** `python scripts/build_architect_pack.py` → `docs/architect_pack/CURRENT_STATE.md`
   (runs by pipeline, job-ledger coverage, candidate ledger, every rate with n + 90 % interval).
 
