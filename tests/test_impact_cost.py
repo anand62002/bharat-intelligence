@@ -160,7 +160,9 @@ class TestFormulaCorrectness:
         low_            = close * (1 - low_pct  / 100)
         spread_pct      = (high_ - low_) / close * 100 # 1.0%
         participation   = trade / daily_value_inr
-        expected_ic     = spread_pct / 2.0 + 0.5 * (participation ** 0.5) * 100
+        # one calendar day → no daily returns → default σ
+        from data.impact_cost import DEFAULT_DAILY_VOL_PCT
+        expected_ic     = spread_pct / 2.0 + DEFAULT_DAILY_VOL_PCT * (participation ** 0.5)
 
         assert result["impact_cost_pct"] == pytest.approx(expected_ic, rel=0.05)
 
@@ -291,3 +293,45 @@ class TestBatch:
     def test_batch_empty_list(self):
         results = batch_impact_cost([])
         assert results == {}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 2026-12-13: square-root law needs volatility (WP-027 finding)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _multi_day(days: int, close: float, value_per_day: float, range_pct: float, day_moves: list[float]):
+    import pandas as pd
+    frames = []
+    px = close
+    for d in range(days):
+        px = px * (1 + (day_moves[d % len(day_moves)] / 100))
+        idx = pd.date_range(f"2026-12-{d + 1:02d} 09:15", periods=75, freq="5min")
+        vol = value_per_day / px / 75
+        frames.append(pd.DataFrame({"Open": px, "High": px * (1 + range_pct / 200),
+                                    "Low": px * (1 - range_pct / 200), "Close": px, "Volume": vol},
+                                   index=idx))
+    return pd.concat(frames)
+
+
+def test_large_cap_small_order_is_not_low():
+    # BEL-like: ₹400 Cr/day, 0.18 % bar range, ~2 % daily moves, ₹1.2 L order
+    df = _multi_day(5, 400, 400e7, 0.18, [2, -2, 1.5, -1.5, 2])
+    with patch("yfinance.Ticker", return_value=_mock_ticker(df)):
+        r = estimate_impact_cost("BEL", trade_value_inr=1_20_000)
+    assert r["liquidity_tier"] in ("HIGH", "MEDIUM")
+    assert r["impact_cost_pct"] < 0.15
+    assert 1.0 < r["daily_vol_pct"] < 3.0
+
+
+def test_fifteen_crore_a_day_small_order_is_not_illiquid():
+    df = _multi_day(5, 500, 15e7, 0.26, [2, -2, 2.5, -1, 1])
+    with patch("yfinance.Ticker", return_value=_mock_ticker(df)):
+        r = estimate_impact_cost("SAREGAMA", trade_value_inr=1_20_000)
+    assert r["liquidity_tier"] not in ("LOW", "ILLIQUID")
+
+
+def test_order_larger_than_a_days_turnover_is_illiquid():
+    df = _multi_day(5, 50, 20e5, 2.0, [3, -3, 4, -2, 3])
+    with patch("yfinance.Ticker", return_value=_mock_ticker(df)):
+        r = estimate_impact_cost("TINY", trade_value_inr=50_00_000)
+    assert r["liquidity_tier"] == "ILLIQUID"

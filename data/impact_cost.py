@@ -15,7 +15,12 @@ Algorithm
    - avg_daily_volume_inr  : median daily value traded (close × volume)
    - avg_spread_pct        : proxy spread = (high - low) / close  per bar, averaged
    - participation_rate    : trade_value / avg_daily_volume_inr
-   - impact_cost_pct       : spread_pct/2 + 0.5 × √participation_rate × 100  (sqrt model)
+   - daily_vol_pct         : std of daily close-to-close returns (%), DEFAULT_DAILY_VOL_PCT
+                             when fewer than 3 daily returns are available
+   - impact_cost_pct       : spread_pct/2 + daily_vol_pct × √participation_rate  (square-root law)
+     (Until 2026-12-13 the second term was 0.5 × √participation × 100 — no volatility,
+     ~25× too high: a ₹1.2 L order in BEL (₹400 Cr/day) read 0.36 % → LOW, and a
+     ₹15 Cr/day stock read ILLIQUID. WP-027 found it.)
 3. Classify liquidity:
      HIGH      impact_cost < 0.1%  AND avg_daily_vol > ₹10 Cr
      MEDIUM    impact_cost < 0.3%  AND avg_daily_vol > ₹1 Cr
@@ -53,6 +58,7 @@ MEDIUM_VOL_INR   = 1_00_00_000    # ₹1 Cr  daily
 ILLIQUID_COST    = 1.0            # 1% impact → illiquid
 LOW_COST         = 0.3            # 0.3% → low
 HIGH_COST        = 0.1            # 0.1% → high
+DEFAULT_DAILY_VOL_PCT = 2.0       # typical NSE single-stock daily σ when too few days to measure
 
 
 def _to_yf(symbol: str) -> str:
@@ -142,6 +148,12 @@ def estimate_impact_cost(symbol: str, trade_value_inr: float = 5_00_000) -> dict
         if daily.empty:
             return _err("insufficient daily data")
 
+        closes_by_day   = df.groupby(df.index.date)["Close"].last()
+        day_rets        = closes_by_day.pct_change().dropna()
+        daily_vol_pct   = (float(day_rets.std() * 100) if len(day_rets) >= 3
+                           else DEFAULT_DAILY_VOL_PCT)
+        if not np.isfinite(daily_vol_pct) or daily_vol_pct <= 0:
+            daily_vol_pct = DEFAULT_DAILY_VOL_PCT
         avg_daily_vol   = float(daily["daily_value_inr"].median())
         avg_spread_pct  = float(daily["spread_pct_avg"].mean())
         data_days       = len(daily)
@@ -151,8 +163,8 @@ def estimate_impact_cost(symbol: str, trade_value_inr: float = 5_00_000) -> dict
             return _err("zero daily volume")
 
         participation     = trade_value_inr / avg_daily_vol
-        # sqrt participation model (Almgren-Chriss simplified)
-        impact_cost_pct   = (avg_spread_pct / 2.0) + 0.5 * (participation ** 0.5) * 100
+        # square-root law: impact ≈ σ_daily × √(order / daily traded value)
+        impact_cost_pct   = (avg_spread_pct / 2.0) + daily_vol_pct * (participation ** 0.5)
 
         # ── liquidity tier ─────────────────────────────────────────────────────
         if impact_cost_pct < HIGH_COST and avg_daily_vol >= HIGH_VOL_INR:
@@ -171,6 +183,7 @@ def estimate_impact_cost(symbol: str, trade_value_inr: float = 5_00_000) -> dict
             "avg_daily_volume_inr": round(avg_daily_vol, 0),
             "avg_spread_pct":       round(avg_spread_pct, 4),
             "participation_rate":   round(participation, 6),
+            "daily_vol_pct":        round(daily_vol_pct, 3),
             "data_days":            data_days,
             "source":               "yfinance_5m",
             "error":                None,
