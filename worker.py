@@ -448,6 +448,20 @@ def job_nse_archives() -> dict:
     return ingest_day()
 
 
+@tracked_job("results_note")
+def job_results_note() -> dict:
+    """
+    19:15 IST, Mon–Fri — WP-029: a short results note (portfolio_alerts INFO,
+    alert_type RESULTS_NOTE) for each holding that reported in the last 2 days
+    and whose new quarter is on screener. Figures in code, ≤150 words by Haiku,
+    template when ungrounded (agents/results_note.py).
+    """
+    log.info("-" * 50)
+    log.info("  JOB START: Results notes for holdings that reported (19:15 IST)")
+    from agents.results_note import run
+    return run(_service_client())
+
+
 @tracked_job("discovery_rescorer")
 def job_discovery_rescorer() -> dict:
     """
@@ -990,6 +1004,17 @@ def build_scheduler():
         CronTrigger(day_of_week="mon-fri", hour=18, minute=45, timezone=IST),
         id="nse_archives",
         name="NSE archives: bulk/block deals + delivery (18:45 IST)",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+
+    # ── Results notes — after the 18:45 archives (WP-029) ────────────────────
+    scheduler.add_job(
+        job_results_note,
+        CronTrigger(day_of_week="mon-fri", hour=19, minute=15, timezone=IST),
+        id="results_note",
+        name="Results notes for holdings that reported (19:15 IST)",
         max_instances=1,
         coalesce=True,
         misfire_grace_time=3600,

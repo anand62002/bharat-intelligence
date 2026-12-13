@@ -149,6 +149,11 @@ Stock analysis/
 │   │                           #   MARKET_DRAG > STOPPED_THEN_RECOVERED > THESIS_BROKE > TIMING > WORKED > NO_EDGE
 │   │                           #   (NO_DATA without a path). Evidence pack table + `postmortem` on
 │   │                           #   /api/performance/outcomes (6h background cache, never blocks)
+│   ├── results_note.py         # WP-029: ≤150-word note when a holding reports (worker 19:15 IST Mon–Fri):
+│   │                           #   holdings with earnings_calendar date in the last 2 days → screener
+│   │                           #   quarterly_results (last 5 qtrs) → YoY/QoQ/margin + WP-028 claims re-tested,
+│   │                           #   all in code; one Haiku call, rejected for any number not in its input →
+│   │                           #   template. portfolio_alerts INFO RESULTS_NOTE, quarter in the title (dedup key)
 │   ├── rec_outcome_seeder.py   # P5-C: seeds PENDING recommendation_outcomes rows for new recs (06:55 IST)
 │   ├── backtester.py           # Walk-forward backtest on NIFTY 500 quality universe (monthly)
 │   ├── base.py                 # DataCompletenessValidator — pre-signal data-quality gate shared by agents
@@ -252,6 +257,7 @@ Stock analysis/
 │   #    17:00 — target updater (P7-A, stoploss ratchet + target extension + laggard review)
 │   #    18:30 — outcome tracker (t+90/180/365 resolution + sentiment validation)
 #    18:45 (Mon–Fri) — NSE archives: bulk/block deals + delivery % (data/nse_archives.py)
+#    19:15 (Mon–Fri) — results notes for holdings that just reported (agents/results_note.py, WP-029)
 │   #    07:45 (Sunday) — weekly health audit (scripts/weekly_audit.py)
 │   #    07:45 (1st of month) — historical backtest (agents/backtester.py)
 │
@@ -261,6 +267,8 @@ Stock analysis/
 │   │                           #   sessions yfinance has not filled yet from NSE's sec_bhavdata_full
 │   │                           #   (nse_archives.missing_bars; 5 holdings were a session stale on 9
 │   │                           #   weekday 06:00 runs in Nov 2026). Not for indices (no NSE stock rows).
+│   │                           # get_screener_data() also returns quarterly_results (last 5 quarters of
+│   │                           #   sales/operating profit/net profit/EPS; banks: Revenue, no operating line) — WP-029
 │   │                           # + get_bse_announcements(symbol, hours) — P6-D D-1: BSE corporate
 │   │                           #   announcements API (api.bseindia.com); pre-tags event_hint="BSE_FILING";
 │   │                           #   consumed by sentiment.py; strips .NS/.BO suffix before querying

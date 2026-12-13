@@ -1151,6 +1151,46 @@ def _cagr_pct(end, start, years: int):
 # mgmt_quality and governance_screener each fetch the same symbol — the first
 # three concurrently — so without this one symbol costs 4 identical requests.
 
+# WP-029: rows of screener's quarterly P&L kept for the results note
+_QUARTERLY_ROWS = {"sales": "sales", "revenue": "sales",              # banks: Revenue
+                   "operating profit": "operating_profit",            # banks have none
+                   "net profit": "net_profit", "eps in rs": "eps"}
+QUARTERS_KEPT = 5   # the latest quarter and the same quarter a year earlier
+
+
+def _parse_quarterly_results(soup, symbol: str = "") -> dict | None:
+    """
+    {"quarters": ["Sep 2025", …], "sales": [...], "operating_profit": [...],
+     "net_profit": [...], "eps": [...]} for the last 5 quarters, oldest first
+    (₹ Cr; EPS in ₹). None when the page has no quarterly table.
+    """
+    try:
+        section = soup.select_one("section#quarters")
+        table = (section or soup).select_one("table.data-table")
+        if table is None:
+            return None
+        quarters = [th.get_text(strip=True) for th in table.select("thead th")][1:]
+        if not quarters:
+            return None
+        out: dict = {"quarters": quarters[-QUARTERS_KEPT:]}
+        for row in table.select("tbody tr"):
+            cells = row.find_all("td")
+            if not cells:
+                continue
+            label = cells[0].get_text(strip=True).rstrip("+").strip().lower()
+            key = _QUARTERLY_ROWS.get(label)
+            if key and key not in out:
+                vals = [_safe_float(td.get_text(strip=True).replace(",", "").replace("%", ""))
+                        for td in cells[1:]]
+                out[key] = vals[-QUARTERS_KEPT:]
+        if "sales" not in out and "net_profit" not in out:
+            return None
+        return out
+    except Exception as exc:
+        log.warning("get_screener_data(%s): quarterly results parse failed: %s", symbol, exc)
+        return None
+
+
 @memoise_run(key_fn=symbol_key)
 @persist_cache(kind="snapshot")
 def get_screener_data(symbol: str) -> dict | None:
@@ -1402,6 +1442,9 @@ def get_screener_data(symbol: str) -> dict | None:
                     break
             if result["revenue_growth_qoq"] is not None:
                 break
+
+        # ── WP-029: last 5 quarters of the quarterly P&L, for the results note ──
+        result["quarterly_results"] = _parse_quarterly_results(soup, symbol)
 
         # ── Revenue growth (CAGR) and Profit growth (CAGR) from section cards ──
         # Single pass over all section.card elements; captures 1yr/3yr/5yr for
