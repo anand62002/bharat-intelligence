@@ -27,12 +27,12 @@ jobs:
         run: |
           TEXT="🚀 *New deployment to production*
 
-Commit: \`${{ steps.commit.outputs.sha }}\`
-Author: ${{ steps.commit.outputs.author }}
-Message: ${{ steps.commit.outputs.message }}
+          Commit: \`${{ steps.commit.outputs.sha }}\`
+          Author: ${{ steps.commit.outputs.author }}
+          Message: ${{ steps.commit.outputs.message }}
 
-Railway + Vercel are redeploying automatically.
-View run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          Railway + Vercel are redeploying automatically.
+          View run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
           curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
             -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \

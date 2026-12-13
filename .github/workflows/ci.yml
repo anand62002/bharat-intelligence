@@ -14,6 +14,13 @@ jobs:
     name: pytest (Python 3.11)
     runs-on: ubuntu-latest
 
+    # The repo's default token is read-only; the PR-comment step below needs write,
+    # or it 403s and marks the job failed even when every test passed.
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+
     env:
       # WP-008 (ADR-005): fixed dummy values, never production secrets. Pull-request
       # test runs used to get the production service-role key and Anthropic key, so

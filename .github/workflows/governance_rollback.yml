@@ -18,6 +18,9 @@ jobs:
     name: Revert + Emergency PR + Notify
     runs-on: ubuntu-latest
 
+    env:
+      REASON: ${{ inputs.reason }}   # via env, never pasted into shell/JS (script injection)
+
     permissions:
       contents: write       # push revert branch
       pull-requests: write  # create emergency PR
@@ -70,14 +73,14 @@ jobs:
         run: |
           TEXT="🚨 *EMERGENCY ROLLBACK INITIATED*
 
-Triggered by: ${{ github.actor }}
-Reason: ${{ inputs.reason }}
-Reverting: ${{ steps.resolve.outputs.n }} commit(s) from \`${{ steps.resolve.outputs.head_sha }}\`
+          Triggered by: ${{ github.actor }}
+          Reason: ${REASON}
+          Reverting: ${{ steps.resolve.outputs.n }} commit(s) from \`${{ steps.resolve.outputs.head_sha }}\`
 
-Commits being reverted:
-${REVERT_MSGS}
+          Commits being reverted:
+          ${REVERT_MSGS}
 
-Status: Creating revert branch..."
+          Status: Creating revert branch..."
 
           curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
             -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
@@ -98,13 +101,13 @@ Status: Creating revert branch..."
           done
 
           # Single commit for the whole revert
-          git commit -m "revert: emergency rollback — ${{ inputs.reason }}
+          git commit -m "revert: emergency rollback — ${REASON}
 
-Reverts last ${{ steps.resolve.outputs.n }} commit(s):
-${REVERT_MSGS}
+          Reverts last ${{ steps.resolve.outputs.n }} commit(s):
+          ${REVERT_MSGS}
 
-Triggered by: ${{ github.actor }}
-Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          Triggered by: ${{ github.actor }}
+          Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
           git push origin "${BRANCH}"
           echo "Revert branch pushed: ${BRANCH}"
@@ -117,7 +120,7 @@ Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{
           github-token: ${{ secrets.GH_PAT }}
           script: |
             const branch = '${{ steps.resolve.outputs.branch }}';
-            const reason = `${{ inputs.reason }}`;
+            const reason = process.env.REASON;
             const n      = '${{ steps.resolve.outputs.n }}';
             const actor  = '${{ github.actor }}';
             const runUrl = '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}';
@@ -189,13 +192,13 @@ Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{
 
           TEXT="${ICON} *ROLLBACK UPDATE*
 
-Reason: ${{ inputs.reason }}
-Triggered by: ${{ github.actor }}
-Status: ${STATUS}
+          Reason: ${REASON}
+          Triggered by: ${{ github.actor }}
+          Status: ${STATUS}
 
-${PR_LINE}
+          ${PR_LINE}
 
-⚡ Merge the PR immediately to apply rollback to production."
+          ⚡ Merge the PR immediately to apply rollback to production."
 
           curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
             -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
