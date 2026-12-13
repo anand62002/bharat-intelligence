@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from data import nse_mcp  # noqa: E402
 from data import source_health as sh  # noqa: E402
 from data.symbol_map import nse_ticker  # noqa: E402
+import api.main as api_main  # noqa: E402  (import at collection — WP-008 guard)
 
 
 def test_nse_ticker_resolves_brand_names_and_skips_bse_only():
@@ -75,7 +76,7 @@ def test_portfolio_monitor_price_goes_through_the_check():
 
 def test_api_portfolio_refresh_uses_the_checked_price(monkeypatch):
     import asyncio
-    import api.main as api
+    api = api_main
     rows = [{"id": "h1", "symbol": "TITAN", "yf_symbol": "TITAN.NS", "status": "OPEN",
              "qty": 1, "avg_buy": 4000}]
 
@@ -86,7 +87,8 @@ def test_api_portfolio_refresh_uses_the_checked_price(monkeypatch):
             return type("R", (), {"data": rows})()
     monkeypatch.setattr(api, "_supabase", type("C", (), {"table": lambda self, n: Q()})())
     monkeypatch.setattr(api, "_fetch_current_price", lambda s: 4500.0)     # stale yfinance (4.6 % off)
-    with patch("data.nse_mcp.live_price", return_value=4715.0):
+    with patch("data.nse_mcp.live_price", return_value=4715.0),          patch("agents.earnings_guard.check_pre_earnings",
+               return_value={"has_upcoming_earnings": False, "warning_level": None}):
         out = asyncio.run(api.get_portfolio(refresh_prices=True, _=None))
     assert out[0]["currentPrice"] == 4715.0
 

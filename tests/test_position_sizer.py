@@ -376,6 +376,7 @@ def test_discovery_dry_run_logs_base_conviction_locked_for_every_promoted(monkey
     import logging
     from agents import discovery_screener as ds
     monkeypatch.setattr(ds, "fetch_all_nse_equity_symbols", lambda: ["AAA.NS", "BBB.NS"])
+    monkeypatch.setattr(ds, "_load_institutional_signals", lambda symbols, today, client=None: {})
     monkeypatch.setattr(ds, "_load_portfolio_symbols", lambda: set())
     monkeypatch.setattr(ds, "get_nse_fii_dii", lambda: {})
     monkeypatch.setattr("agents.macro.analyse", lambda: {"signal": "NEUTRAL", "score": 50})

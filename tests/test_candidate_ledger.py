@@ -135,6 +135,8 @@ def discovery_env(monkeypatch):
     universe = [f"SYM{i:03d}.NS" for i in range(200)]
     passing = set(universe[:5])
     client = FakeClient()
+    # Filter 7 reads Supabase through its own read client (WP-008: no live clients).
+    monkeypatch.setattr(ds, "_load_institutional_signals", lambda symbols, today, client=None: {})
 
     def fake_prescreen(sym, fii_data=None, features=None, inst_signal=None):
         ok = sym in passing

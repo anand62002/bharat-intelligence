@@ -96,7 +96,8 @@ def test_prescreen_counts_filter_7_toward_the_threshold():
     sig = {"accumulating": True, "reason": "delivery 48% vs 42% (90d) with price +5.0%"}
     base: dict = {}
     with_7: dict = {}
-    with patch.object(ds, "get_ohlcv", return_value=df),          patch.object(ds, "get_screener_data", return_value=None):
+    with patch.object(ds, "get_ohlcv", return_value=df),          patch.object(ds, "get_screener_data", return_value=None),          patch("agents.earnings_guard.check_pre_earnings",
+               return_value={"has_upcoming_earnings": False, "warning_level": None}):
         _, t0 = ds.prescreen("AAA", features=base)
         _, t1 = ds.prescreen("AAA", features=with_7, inst_signal=sig)
     assert len(t1) == len(t0) + 1
