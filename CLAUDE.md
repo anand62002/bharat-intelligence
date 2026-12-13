@@ -836,6 +836,13 @@ executed as work packages. **Progress lives in `docs/architecture/STATUS.md`; th
   only source of a holding's danger** (`danger_drop_pct`/`danger_confidence` columns + `metadata.danger_level`
   / `danger_triggers` from the fundamental agent): `scheduler/decision.py::holding_danger()` is read by
   `portfolio_monitor` (CRITICAL_DANGER alert, Telegram) and `GET /api/portfolio` (`dangerDropPct`…).
+- **Thesis claims (WP-028, ADR-007).** `scheduler/decision.py::thesis_claims()` writes 2–4 checkable claims
+  (revenue growth ≥ 0.8× entry, ROCE ≥ entry − 3, price above EMA200, promoter / FII+DII stake not down > 2 pts;
+  bullish agents' metrics first, no LLM) into `metadata.thesis_claims` on every BUY and every NEW discovery
+  call (re-confirmations keep the original). A holding's review tests its claims — from `linked_rec_id`, else
+  frozen at its first review and carried forward (`thesis_claims_origin`) — BROKEN when ≥ half fail, WEAKENED
+  on one; with nothing evaluable the WP-021 rule decides (`metadata.thesis_rule` = claims | fallback).
+  `GET /api/portfolio` → `thesisClaims` [{metric, label, threshold, atEntry, today, status}].
 - **Sizing (WP-019):** BASE for every call until a band's 90 % Wilson lower bound beats 55 % with n ≥ 30.
 - **Candidate ledger (ADR-002, WP-012…014):** `candidates` table, one row per screened symbol per day
   (`data/candidate_ledger.py`), labelled with 30/90-day alpha at 18:30. `agents/shadow_model.py` +

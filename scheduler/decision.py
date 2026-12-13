@@ -372,6 +372,126 @@ def thesis_status(agent_results: Optional[dict], rule_action: Optional[str] = No
     return "WEAKENED", why
 
 
+# ── Testable thesis claims (WP-028, ADR-007) ─────────────────────────────────
+# A thesis written at entry, as 2–4 checkable claims built by rule from the
+# agents' own numbers (no LLM). The daily review tests today's agent data
+# against them, so BROKEN means "what we bought it for is no longer true",
+# not "today's fresh read is weaker". Method after tradermonty's Trader Memory
+# Core and anthropics/financial-services' thesis-tracker.
+
+BULLISH_SIGNALS = ("BUY", "STRONG_BUY", "BULLISH", "ACCUMULATING", "RISK_ON", "BULLISH_ANALOGUE")
+MIN_CLAIMS, MAX_CLAIMS = 2, 4
+CLAIM_KEYS = ("metric", "op", "threshold", "source_agent", "value_at_entry", "label")
+
+
+def _dig(d: Any, *path: str) -> Any:
+    for k in path:
+        if not isinstance(d, dict):
+            return None
+        d = d.get(k)
+    return d
+
+
+def _metric(agent_results: Optional[dict], metric: str) -> Optional[float]:
+    """Today's value of a claim metric from agent output (keys per agents/contracts.py)."""
+    ar = agent_results or {}
+    fund, tech, inst = ar.get("fundamental") or {}, ar.get("technical") or {}, ar.get("institutional") or {}
+    if metric == "revenue_growth_yoy":
+        return _f(_dig(fund, "detail", "growth_quality", "revenue_growth_yoy"))
+    if metric == "roce":
+        return _f(_dig(fund, "detail", "growth_quality", "roce")) or _f(_dig(fund, "detail", "balance_sheet", "roce"))
+    if metric == "promoter_holding":
+        return (_f(_dig(fund, "detail", "governance", "promoter_holding"))
+                or _f(_dig(inst, "detail", "promoter", "current_holding")))
+    if metric == "price_vs_ema200_pct":
+        px, ema = _f(_dig(tech, "detail", "indicators", "current_price")), _f(_dig(tech, "detail", "indicators", "ema200"))
+        return (px / ema - 1) * 100 if (px and ema) else None
+    if metric == "institutional_stake_pct":
+        fii, dii = _f(_dig(inst, "detail", "ownership", "fii_pct")), _f(_dig(inst, "detail", "ownership", "dii_pct"))
+        return fii + dii if (fii is not None and dii is not None) else None
+    return None
+
+
+def _candidate_claims(ar: dict) -> list[dict]:
+    """Every claim the entry data supports, each tagged with its source agent."""
+    out = []
+    def add(metric, source, threshold, label, entry):
+        out.append({"metric": metric, "op": ">=", "threshold": round(threshold, 2), "source_agent": source,
+                    "value_at_entry": round(entry, 2), "label": label})
+    rg = _metric(ar, "revenue_growth_yoy")
+    if rg is not None and rg > 0:
+        add("revenue_growth_yoy", "fundamental", 0.8 * rg, f"revenue growth stays ≥ 80% of entry ({rg:.1f}%)", rg)
+    roce = _metric(ar, "roce")
+    if roce is not None and roce > 0:
+        add("roce", "fundamental", roce - 3, f"ROCE stays within 3 pts of entry ({roce:.1f}%)", roce)
+    ema = _metric(ar, "price_vs_ema200_pct")
+    if ema is not None and ema > 0:
+        add("price_vs_ema200_pct", "technical", 0.0, "price stays above its 200-day EMA", ema)
+    prom = _metric(ar, "promoter_holding")
+    if prom is not None and prom > 0:
+        add("promoter_holding", "fundamental", prom - 2, f"promoter holding not down > 2 pts ({prom:.1f}%)", prom)
+    stake = _metric(ar, "institutional_stake_pct")
+    if stake is not None and stake > 0:
+        add("institutional_stake_pct", "institutional", stake - 2,
+            f"FII+DII stake not down > 2 pts ({stake:.1f}%)", stake)
+    return out
+
+
+def thesis_claims(agent_results: Optional[dict]) -> list[dict]:
+    """
+    2–4 claims {metric, op, threshold, source_agent, value_at_entry, label}.
+    Claims from agents that voted bullish come first; others fill up to the
+    minimum. Fewer than 2 supportable claims → [] (the review then uses the
+    fallback rule). Never raises.
+    """
+    try:
+        cands = _candidate_claims(agent_results or {})
+    except Exception as exc:
+        log.warning("thesis_claims failed: %s", exc)
+        return []
+    bullish = {k for k, v in (agent_results or {}).items()
+               if isinstance(v, dict) and str(v.get("signal", "")).upper() in BULLISH_SIGNALS}
+    ranked = [c for c in cands if c["source_agent"] in bullish] + \
+             [c for c in cands if c["source_agent"] not in bullish]
+    picked = ranked[:MAX_CLAIMS]
+    return picked if len(picked) >= MIN_CLAIMS else []
+
+
+def claim_definitions(claims: Any) -> list[dict]:
+    """Just the frozen definition of each claim (drops today's evaluation)."""
+    if not isinstance(claims, list):
+        return []
+    return [{k: c.get(k) for k in CLAIM_KEYS} for c in claims
+            if isinstance(c, dict) and c.get("metric") and _f(c.get("threshold")) is not None]
+
+
+def evaluate_claims(claims: list[dict], agent_results: Optional[dict]) -> list[dict]:
+    """Each claim with today's value and PASS / FAIL / UNKNOWN."""
+    out = []
+    for c in claim_definitions(claims):
+        today = _metric(agent_results, c["metric"])
+        thr = _f(c["threshold"])
+        status = "UNKNOWN" if today is None else ("PASS" if today >= thr else "FAIL")
+        out.append({**c, "today": None if today is None else round(today, 2), "status": status})
+    return out
+
+
+def thesis_from_claims(evaluated: list[dict]) -> Optional[tuple[str, str]]:
+    """
+    BROKEN when at least half the evaluable claims fail, WEAKENED when one does,
+    INTACT otherwise. None when no claim could be evaluated today.
+    """
+    known = [c for c in evaluated if c["status"] != "UNKNOWN"]
+    if not known:
+        return None
+    failed = [c for c in known if c["status"] == "FAIL"]
+    if not failed:
+        return "INTACT", f"all {len(known)} entry claims hold"
+    what = "; ".join(f"{c['label']} — now {c['today']}" for c in failed)
+    status = "BROKEN" if len(failed) * 2 >= len(known) else "WEAKENED"
+    return status, f"{len(failed)} of {len(known)} entry claims failed: {what}"
+
+
 def review_holding(
     holding: dict,
     agent_results: Optional[dict],
@@ -379,10 +499,13 @@ def review_holding(
     *,
     price: Optional[float] = None,
     rule_action: Optional[str] = None,
+    claims: Optional[list] = None,
 ) -> dict:
     """
     One review for one held stock. `price` (today's agent price) overrides the
-    holding's stored current_price when given. Never raises.
+    holding's stored current_price when given. `claims` are the holding's entry
+    thesis (WP-028): when any can be evaluated they decide the thesis status;
+    otherwise the WP-021 rule does (thesis_rule = "fallback"). Never raises.
     """
     from agents.target_updater import HOLD, REVIEW, exit_signal
 
@@ -390,7 +513,15 @@ def review_holding(
     if _f(price):
         h["current_price"] = _f(price)
     review_action, reason = exit_signal(h, _f(fair_value))
-    thesis, thesis_reason = thesis_status(agent_results, rule_action)
+    evaluated = evaluate_claims(claims or [], agent_results) if agent_results else []
+    by_claims = thesis_from_claims(evaluated)
+    if by_claims:
+        thesis, thesis_reason = by_claims
+        rule = "claims"
+    else:
+        thesis, thesis_reason = thesis_status(agent_results, rule_action)
+        rule = "fallback"
+        thesis_reason = f"{thesis_reason} (no entry claims evaluable — fallback rule)"
     if thesis == "BROKEN" and review_action == HOLD:
         review_action, reason = REVIEW, f"thesis broken — {thesis_reason}"
     return {
@@ -398,6 +529,8 @@ def review_holding(
         "review_reason": reason,
         "thesis_status": thesis,
         "thesis_reason": thesis_reason,
+        "thesis_rule": rule,
+        "thesis_claims": evaluated if evaluated else claim_definitions(claims),
         "action": REVIEW_TO_ACTION.get(review_action, "HOLD"),
         "stop": _f(holding.get("stoploss_price")),
         "target": _f(holding.get("target_price")),

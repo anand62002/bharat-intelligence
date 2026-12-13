@@ -1690,6 +1690,15 @@ async def synthesise_node(state: OrchestratorState) -> dict:
                 rec["suggested_position_pct"] = None
                 rec["position_label"]         = None
 
+            # WP-028: the entry thesis as checkable claims, frozen on the BUY row.
+            # A held symbol's BUY becomes its HOLDING_REVIEW in save_recs_node,
+            # whose own claims (from the holding's entry) take precedence.
+            if rec.get("action") == "BUY":
+                from scheduler.decision import thesis_claims
+                _claims = thesis_claims(agent_results)
+                if _claims:
+                    rec.setdefault("decision_meta", {"data_quality": "FULL"})["thesis_claims"] = _claims
+
             if gate_ctx is not None and rec.get("action") == "BUY":
                 _fd = ((agent_results.get("fundamental") or {}).get("detail") or {})
                 _gv = gate_ctx.check(symbol, sector=_fd.get("sector"),
@@ -1867,6 +1876,9 @@ def _review_fields(rec: dict, holding: dict, review: dict) -> dict:
             "review_reason": review["review_reason"],
             "thesis_status": review["thesis_status"],
             "thesis_reason": review["thesis_reason"],
+            "thesis_rule": review.get("thesis_rule", "fallback"),        # WP-028
+            "thesis_claims": review.get("thesis_claims") or [],          # WP-028: evaluated today
+            "thesis_claims_origin": review.get("thesis_claims_origin"),
             "holding_id": holding.get("id"),
             "review_price": price,
             "fair_value": review.get("fair_value"),
@@ -1875,13 +1887,19 @@ def _review_fields(rec: dict, holding: dict, review: dict) -> dict:
     return out
 
 
-def _to_holding_review(rec: dict, holding: dict, agent_results: Optional[dict]) -> dict:
-    from scheduler.decision import review_holding
+def _to_holding_review(rec: dict, holding: dict, agent_results: Optional[dict],
+                       stored: Optional[tuple[list, str]] = None) -> dict:
+    """`stored` = (claims, origin) from the holding's entry or an earlier review (WP-028).
+    Without them, claims are frozen from today's data on this first review."""
+    from scheduler.decision import review_holding, thesis_claims
     wb = (agent_results or {}).get("warren_bot") or rec.get("warren_bot") or {}
     basis = (rec.get("decision_meta") or {}).get("decision") or {}
+    claims, origin = stored if stored and stored[0] else (thesis_claims(agent_results), "frozen_first_review")
     review = review_holding(holding, agent_results, wb.get("intrinsic_value_per_share"),
                             price=_current_price(agent_results or {}) or basis.get("price"),
-                            rule_action=basis.get("rule_action") or rec.get("action"))
+                            rule_action=basis.get("rule_action") or rec.get("action"),
+                            claims=claims)
+    review["thesis_claims_origin"] = origin if review.get("thesis_claims") else None
     out = _review_fields(rec, holding, review)
     # danger_drop_pct / danger_confidence stay as top-level columns on the review row;
     # the trigger text rides in metadata. portfolio_monitor and GET /api/portfolio
@@ -1891,10 +1909,12 @@ def _to_holding_review(rec: dict, holding: dict, agent_results: Optional[dict]) 
     return out
 
 
-def _minimal_review_rec(holding: dict) -> dict:
-    """A review for a holding the pipeline produced nothing for (agents failed): exit rule only."""
+def _minimal_review_rec(holding: dict, stored: Optional[tuple[list, str]] = None) -> dict:
+    """A review for a holding the pipeline produced nothing for (agents failed): exit rule only.
+    Stored claims are carried forward unevaluated so the thesis is not lost (WP-028)."""
     from scheduler.decision import review_holding
-    review = review_holding(holding, None, None)
+    review = review_holding(holding, None, None, claims=(stored or ([], None))[0])
+    review["thesis_claims_origin"] = (stored or ([], None))[1] if review.get("thesis_claims") else None
     sym = holding.get("yf_symbol") or f"{_base_sym(holding.get('symbol') or '')}.NS"
     base = {"symbol": sym, "confidence": 50.0, "risk_score": 50.0, "horizon_days": 1,
             "upside_confidence": 50.0, "danger_drop_pct": 0.0, "danger_confidence": 0.0,
@@ -1921,8 +1941,46 @@ def _supersede_reviews(client, symbols: list[str], errors: list[str]) -> None:
         errors.append(f"holdings review: supersede failed: {exc}")
 
 
+def _load_holding_claims(client, holdings: list[dict]) -> dict:
+    """
+    {holding id: (claims, origin)} — WP-028. The entry thesis of each holding:
+    1. the claims on its linked_rec_id (the BUY it was opened from), else
+    2. the claims carried on its latest HOLDING_REVIEW (frozen at the first review).
+    Holdings with neither get claims frozen from today's data. Never raises.
+    """
+    from scheduler.decision import KIND_HOLDING_REVIEW, claim_definitions
+    out: dict = {}
+    try:
+        ids = sorted({h["linked_rec_id"] for h in holdings if h.get("linked_rec_id")})
+        linked = {}
+        if ids:
+            rows = (client.table("recommendations").select("id,metadata").in_("id", ids)
+                    .execute().data or [])
+            linked = {r["id"]: claim_definitions((r.get("metadata") or {}).get("thesis_claims")) for r in rows}
+        reviews = (client.table("recommendations").select("symbol,created_at,metadata")
+                   .eq("metadata->>kind", KIND_HOLDING_REVIEW)
+                   .order("created_at", desc=True).limit(500).execute().data or [])
+        latest: dict = {}
+        for r in reviews:
+            m = r.get("metadata") or {}
+            defs = claim_definitions(m.get("thesis_claims"))
+            key = m.get("holding_id") or _base_sym(r.get("symbol") or "")
+            if defs and key not in latest:
+                latest[key] = (defs, m.get("thesis_claims_origin") or "carried")
+        for h in holdings:
+            if linked.get(h.get("linked_rec_id")):
+                out[h.get("id")] = (linked[h["linked_rec_id"]], "linked_rec")
+            else:
+                hit = latest.get(h.get("id")) or latest.get(_base_sym(h.get("yf_symbol") or h.get("symbol") or ""))
+                if hit:
+                    out[h.get("id")] = hit
+    except Exception as exc:
+        log.warning("Holdings review: could not load stored thesis claims — freezing from today: %s", exc)
+    return out
+
+
 def _as_holding_reviews(recommendations: list[dict], holdings: list[dict],
-                        symbol_results: dict) -> list[dict]:
+                        symbol_results: dict, claims_by_holding: Optional[dict] = None) -> list[dict]:
     """
     Every rec for a held stock becomes its HOLDING_REVIEW; every open holding with
     no rec gets a minimal one. Recs for non-held symbols (WATCHLIST) pass through.
@@ -1935,15 +1993,16 @@ def _as_holding_reviews(recommendations: list[dict], holdings: list[dict],
             continue
         used.add(id(h))
         try:
-            out.append(_to_holding_review(rec, h, symbol_results.get(rec["symbol"])))
+            out.append(_to_holding_review(rec, h, symbol_results.get(rec["symbol"]),
+                                          (claims_by_holding or {}).get(h.get("id"))))
         except Exception as exc:
             log.warning("[%s] holding review failed — exit rule only: %s", rec.get("symbol"), exc)
-            out.append(_minimal_review_rec(h))
+            out.append(_minimal_review_rec(h, (claims_by_holding or {}).get(h.get("id"))))
     for h in holdings:
         if id(h) not in used:
             log.warning("[%s] no analysis today — publishing a stop/target-only review",
                         h.get("symbol"))
-            out.append(_minimal_review_rec(h))
+            out.append(_minimal_review_rec(h, (claims_by_holding or {}).get(h.get("id"))))
     return out
 
 
@@ -2056,7 +2115,8 @@ async def save_recs_node(state: OrchestratorState) -> dict:
     holdings = _load_open_holdings(client)
     if holdings:
         recommendations = _as_holding_reviews(
-            recommendations, holdings, state.get("symbol_results") or {})
+            recommendations, holdings, state.get("symbol_results") or {},
+            _load_holding_claims(client, holdings))
         _supersede_reviews(client, [r["symbol"] for r in recommendations if r.get("review_meta")],
                            errors)
         log.info("Holdings review: %d reviews for %d open holdings",

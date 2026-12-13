@@ -310,6 +310,7 @@ class DiscoveryResult:
     saved_rec_id:        Optional[str] = None   # Supabase recommendations.id
     sizing:              Optional[dict] = None  # WP-019: size_from_probability() result
     exposure_gate:       Optional[dict] = None  # WP-027: pre-trade verdict (shadow — changes nothing)
+    thesis_claims:       Optional[list] = None  # WP-028: entry thesis; saved on INSERT only
     discovered_at:       str = field(
         default_factory=lambda: datetime.utcnow().isoformat()
     )
@@ -1364,6 +1365,12 @@ def _size_discovery(result: DiscoveryResult, action: str = "BUY") -> dict:
         return {}
 
 
+def _entry_claims(agent_results: dict) -> Optional[list]:
+    """WP-028: 2–4 testable claims from the agents' own numbers (scheduler/decision.py)."""
+    from scheduler.decision import thesis_claims
+    return thesis_claims(agent_results) or None
+
+
 def _gate_meta(result: DiscoveryResult) -> dict:
     """metadata.exposure_gate when the gate ran (WP-027); nothing otherwise."""
     return {"exposure_gate": result.exposure_gate} if result.exposure_gate else {}
@@ -1535,6 +1542,9 @@ def _save_discovery(result: DiscoveryResult) -> Optional[str]:
                 **_calibration_meta(result, cal),
                 **sizing_meta,     # WP-019
                 **_gate_meta(result),   # WP-027 (shadow)
+                # WP-028: the entry thesis. INSERT only — a re-confirmation (the
+                # UPDATE path above) never rewrites the claims the call was made on.
+                **({"thesis_claims": result.thesis_claims} if result.thesis_claims else {}),
                 "call_date":         today,
                 "call_price":        result.current_price,
                 "call_status":       "ACTIVE",
@@ -1935,6 +1945,7 @@ def run_discovery(
                 eps_growth_pct    = fwd_eps_gr,
                 valuation_gap_pct = round(valuation_gap, 2),
                 exposure_gate     = gate_verdict,
+                thesis_claims     = _entry_claims(agent_results),
             )
 
             # ── CRITICAL discovery: light hallucination check (P6-D κ≥0.35) ──────

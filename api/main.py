@@ -686,6 +686,12 @@ def _transform_holding(row: dict) -> dict:
         "thesisStatus":          (row.get("_review") or {}).get("thesis"),
         "reviewReason":          (row.get("_review") or {}).get("reason"),
         "reviewDate":            (row.get("_review") or {}).get("date"),
+        # WP-028: the entry thesis, tested against today's agent data
+        "thesisClaims":          [
+            {"metric": c.get("metric"), "label": c.get("label"), "threshold": c.get("threshold"),
+             "atEntry": c.get("value_at_entry"), "today": c.get("today"), "status": c.get("status")}
+            for c in ((row.get("_review") or {}).get("claims") or []) if isinstance(c, dict)
+        ],
     }
 
 
@@ -1399,7 +1405,7 @@ async def get_portfolio(
                 if rv:
                     m = rv.get("metadata") or {}
                     r["_review"] = {"action": m.get("review_action"), "thesis": m.get("thesis_status"),
-                                    "reason": m.get("review_reason"),
+                                    "reason": m.get("review_reason"), "claims": m.get("thesis_claims"),
                                     "date": str(rv.get("created_at") or "")[:10]}
                     r["_danger"] = holding_danger(rv)
     except Exception as exc:
