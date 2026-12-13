@@ -46,6 +46,7 @@ Standalone
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sys
 from datetime import date, timedelta
@@ -229,13 +230,38 @@ def _sharpe(port_returns: "pd.Series", vol: float) -> Optional[float]:
 
 
 def _correlation_matrix(returns: "pd.DataFrame") -> dict:
-    """Return correlation matrix as a dict-of-dicts."""
-    corr = returns.corr()
+    """Return correlation matrix as a dict-of-dicts.
+
+    A holding with no price history (e.g. 522275.BO, which yfinance stopped
+    serving) is dropped; any other undefined pair is None. A NaN here made the
+    snapshot JSON-unserialisable, so no snapshot was saved from 2026-09-18 on.
+    """
+    corr = returns.dropna(axis=1, how="all").corr()
     return {
-        col: {row: round(float(corr.loc[row, col]), 4)
-              for row in corr.index}
+        col: {row: _finite_or_none(corr.loc[row, col], 4) for row in corr.index}
         for col in corr.columns
     }
+
+
+def _finite_or_none(v, ndigits: int | None = None):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x):
+        return None
+    return round(x, ndigits) if ndigits is not None else x
+
+
+def _json_safe(obj):
+    """Replace non-finite floats anywhere in a payload with None (JSON has no NaN)."""
+    if isinstance(obj, float):
+        return _finite_or_none(obj)
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    return obj
 
 
 def _max_drawdown_per_holding(returns: "pd.DataFrame") -> dict[str, float]:
@@ -388,7 +414,11 @@ def run_portfolio_risk(dry_run: bool = False) -> dict:
 
         # ── Persist snapshot ───────────────────────────────────────────────────
         if not dry_run:
-            save_risk_snapshot(result)
+            # A failed save used to log a WARNING while the job reported OK; it
+            # now becomes the job's error, so daily_runs shows WARNING.
+            save_err = save_risk_snapshot(result)
+            if save_err:
+                result["error"] = save_err
 
     except Exception as exc:
         log.error("portfolio_risk failed: %s", exc, exc_info=True)
@@ -401,12 +431,12 @@ def run_portfolio_risk(dry_run: bool = False) -> dict:
 # Supabase persistence
 # ──────────────────────────────────────────────────────────────────────────────
 
-def save_risk_snapshot(metrics: dict, portfolio_id: str = "default") -> None:
-    """Upsert risk metrics into portfolio_risk_snapshots table."""
+def save_risk_snapshot(metrics: dict, portfolio_id: str = "default") -> str | None:
+    """Upsert risk metrics into portfolio_risk_snapshots. Returns an error string, or None on success."""
     url = os.getenv("SUPABASE_URL", "")
     key = os.getenv("SUPABASE_SERVICE_KEY", "")
     if not url or not key:
-        return
+        return "SUPABASE_URL / SUPABASE_SERVICE_KEY not set"
     try:
         from supabase import create_client
         client = create_client(url, key)
@@ -427,20 +457,22 @@ def save_risk_snapshot(metrics: dict, portfolio_id: str = "default") -> None:
             client
             .table("portfolio_risk_snapshots")
             .upsert(
-                {
+                _json_safe({
                     "snapshot_date":  metrics["snapshot_date"],
                     "portfolio_id":   portfolio_id,
                     "metrics":        top_metrics,
                     "correlation":    metrics.get("correlation_matrix", {}),
                     "sector_weights": metrics.get("sector_weights", {}),
-                },
+                }),
                 on_conflict="snapshot_date,portfolio_id",
             )
             .execute()
         )
         log.info("portfolio_risk: snapshot saved for %s", metrics["snapshot_date"])
+        return None
     except Exception as exc:
         log.warning("portfolio_risk: save_snapshot failed: %s", exc)
+        return f"snapshot not saved: {exc}"
 
 
 def load_latest_snapshot(portfolio_id: str = "default") -> Optional[dict]:

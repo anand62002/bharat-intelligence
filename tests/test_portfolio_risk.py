@@ -306,3 +306,36 @@ class TestRunPortfolioRisk:
         has_corr_warning = any("correlation" in w.lower() or "correlated" in w.lower()
                                for w in result["warnings"])
         assert has_corr_warning
+
+
+# ── 2026-12-13: snapshots silently unsaved since 2026-09-18 ──────────────────
+
+def test_correlation_matrix_drops_symbol_without_history_and_is_json_safe():
+    import json
+    import numpy as np
+    import pandas as pd
+    from agents.portfolio_risk import _correlation_matrix
+    rets = pd.DataFrame({"A.NS": [0.01, -0.02, 0.03, 0.0], "B.NS": [0.02, -0.01, 0.02, 0.01],
+                         "522275.BO": [np.nan] * 4})
+    m = _correlation_matrix(rets)
+    assert "522275.BO" not in m
+    json.dumps(m, allow_nan=False)
+
+
+def test_json_safe_replaces_non_finite():
+    from agents.portfolio_risk import _json_safe
+    assert _json_safe({"a": float("nan"), "b": [1.0, float("inf")], "c": "x"}) == {"a": None, "b": [1.0, None], "c": "x"}
+
+
+def test_failed_snapshot_save_is_the_jobs_error(monkeypatch):
+    import agents.portfolio_risk as pr
+    monkeypatch.setenv("SUPABASE_URL", "http://x")
+    monkeypatch.setenv("SUPABASE_SERVICE_KEY", "k")
+
+    class Boom:
+        def table(self, *_):
+            raise RuntimeError("Out of range float values are not JSON compliant")
+    import supabase
+    monkeypatch.setattr(supabase, "create_client", lambda *a, **k: Boom())
+    err = pr.save_risk_snapshot({"snapshot_date": "2026-12-13"})
+    assert err and "not JSON compliant" in err
