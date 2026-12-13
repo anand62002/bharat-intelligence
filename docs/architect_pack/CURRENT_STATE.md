@@ -56,7 +56,7 @@ Runs per pipeline, all time (`select pipeline, count(*) from daily_runs group by
 
 - orchestrator runs: 31
 - discovery runs: 310
-- other pipelines: backtest 1, breeze_token_refresh 7, discovery_rescorer 28, earnings_calendar 29, forward_poller 28, gift_nifty_fetch 29, job_watchdog 28, long_horizon_book 28, market_digest_closing 28, market_digest_morning 29, multibagger_review 5, multibagger_screen 27, nse_archives 9, options_snapshot 28, outcome_tracker 28, paper_portfolio_open 29, paper_portfolio_update 28, performance_tracker 29, portfolio_monitor 114, portfolio_risk 21, rag_refresh 1, rec_outcome_seeder 29, regime_detector 29, research_agent 29, target_updater 28, weekly_audit 5
+- other pipelines: backtest 1, breeze_token_refresh 7, discovery_rescorer 28, earnings_calendar 29, forward_poller 28, gift_nifty_fetch 29, job_watchdog 28, long_horizon_book 28, market_digest_closing 28, market_digest_morning 29, multibagger_review 5, multibagger_screen 28, nse_archives 9, options_snapshot 28, outcome_tracker 28, paper_portfolio_open 29, paper_portfolio_update 28, performance_tracker 29, portfolio_monitor 114, portfolio_risk 21, rag_refresh 1, rec_outcome_seeder 29, regime_detector 29, research_agent 29, target_updater 28, weekly_audit 5
 
 - orchestrator, last 30 days: 31 runs, status {'WARNING': 19, 'OK': 12}, median duration 813s
 - discovery, last 30 days: 31 runs, status {'OK': 31}, median duration 798s
@@ -91,7 +91,7 @@ Runs per pipeline, all time (`select pipeline, count(*) from daily_runs group by
   - market_digest_closing: median 2,256 tokens/run over 13 runs
   - market_digest_morning: median 2,347 tokens/run over 13 runs
   - multibagger_review: median 27,022 tokens/run over 2 runs
-  - multibagger_screen: median 8,781 tokens/run over 12 runs
+  - multibagger_screen: median 8,793 tokens/run over 13 runs
   - research_agent: median 104,699 tokens/run over 13 runs
   - target_updater: median 3,507 tokens/run over 13 runs
 
@@ -126,10 +126,10 @@ Fitted on n = 107 calls over 18 entry weeks. Mean raw alpha -0.17 pts [-2.80, +2
 | Term | Estimate, pts of alpha [90 % interval] |
 |---|---|
 | **Residual alpha (intercept)** | **+0.24 [-1.82, +2.29]** |
-| beta to Nifty (per 1.0 above 1) | +0.03 [-3.69, +3.74] |
+| beta to Nifty (per 1.0 above 1) | +0.02 [-3.69, +3.74] |
 | 6-month return vs Nifty (per 10 pts) | -0.88 [-1.96, +0.20] |
-| market cap (per 10× larger) | -6.79 [-17.07, +3.50] |
-| daily turnover (per 10× larger) | +9.27 [-2.39, +20.93] |
+| market cap (per 10× larger) | -6.79 [-17.08, +3.50] |
+| daily turnover (per 10× larger) | +9.28 [-2.39, +20.94] |
 | sector: IT - Software | +2.65 [-3.65, +8.95] |
 
 R² = 0.076. Verdict: residual alpha is not distinguishable from zero (the 90 % interval includes 0).
@@ -145,8 +145,8 @@ Fitted on n = 108 calls over 21 entry weeks. Mean raw alpha -0.31 pts [-2.35, +1
 | **Residual alpha (intercept)** | **-0.20 [-1.81, +1.42]** |
 | beta to Nifty (per 1.0 above 1) | +1.97 [-1.84, +5.79] |
 | 6-month return vs Nifty (per 10 pts) | -0.30 [-1.14, +0.53] |
-| market cap (per 10× larger) | -5.66 [-12.78, +1.46] |
-| daily turnover (per 10× larger) | +6.71 [-1.83, +15.26] |
+| market cap (per 10× larger) | -5.66 [-12.79, +1.46] |
+| daily turnover (per 10× larger) | +6.72 [-1.83, +15.26] |
 | sector: IT - Software | -1.41 [-9.58, +6.77] |
 
 R² = 0.040. Verdict: residual alpha is not distinguishable from zero (the 90 % interval includes 0).
@@ -156,6 +156,22 @@ R² = 0.040. Verdict: residual alpha is not distinguishable from zero (the 90 % 
 _Not fitted — insufficient data: 0 complete rows over 0 weeks (need >= 60 rows and >= 6 weeks)._
 
 _OLS of each call's alpha on characteristics known before entry. The intercept is the expected alpha for a stock with beta 1, no 6-month momentum tilt vs the Nifty, the sample's median market cap and turnover, and its average sector mix; a small-cap tilt shows as a negative market-cap slope. Alpha is in percentage points. Errors are clustered by entry week. Market cap at entry = cached screener market cap × price(entry)/price(snapshot). Source: `agents/residual_alpha.py` (WP-025)._
+
+## Post-mortem
+
+177 resolved 90-day calls, every one labelled (first matching rule wins).
+
+| Label | Meaning | n | discovery | Mean alpha |
+|---|---|---|---|---|
+| WORKED | beat the Nifty | 66 | 66 | +13.1 pts |
+| MARKET_DRAG | beat the Nifty but lost money: the market fell | 16 | 16 | +2.7 pts |
+| STOPPED_THEN_RECOVERED | stop touched, price above entry at the horizon | 3 | 3 | +9.9 pts |
+| THESIS_BROKE | lost to the Nifty after a re-check found the thesis broken | 1 | 1 | -19.2 pts |
+| TIMING | lost to the Nifty after being up >= 10 % | 15 | 15 | -7.0 pts |
+| NO_EDGE | lost to the Nifty, no other cause found | 76 | 76 | -9.1 pts |
+| **Total** | | **177** | 177 | |
+
+_Stop = the call's stoploss, else 15 % below entry. Excursions use adjusted daily highs/lows after the call date. Source: `agents/postmortem.py` (WP-026)._
 
 ## Worker schedule
 
@@ -227,10 +243,11 @@ These were found and fixed in Nov 2026 sessions. Each is a *pattern* the archite
 | `agents/paper_portfolio.py` | 995 | agents/paper_portfolio.py — Paper Portfolio Simulation (P5-B) |
 | `agents/portfolio_risk.py` | 493 | agents/portfolio_risk.py — Portfolio-Level Risk Framework |
 | `agents/position_sizer.py` | 272 | agents/position_sizer.py — Position Sizing Output for Recommendations |
+| `agents/postmortem.py` | 386 | agents/postmortem.py — why each closed call won or lost (WP-026, ADR-006) |
 | `agents/rationale.py` | 456 | agents/rationale.py — Human-readable "why did this agent vote that way?" text |
 | `agents/rec_outcome_seeder.py` | 375 | agents/rec_outcome_seeder.py — Recommendation Outcome Seeder (P5-C) |
 | `agents/regime_detector.py` | 661 | agents/regime_detector.py — Market Regime Detection Engine |
-| `agents/residual_alpha.py` | 565 | agents/residual_alpha.py — is our alpha skill, or exposure in disguise? (WP-025, ADR-006) |
+| `agents/residual_alpha.py` | 568 | agents/residual_alpha.py — is our alpha skill, or exposure in disguise? (WP-025, ADR-006) |
 | `agents/sector_valuation.py` | 586 | agents/sector_valuation.py — Live Sector Valuation Regime |
 | `agents/sentiment.py` | 1208 | agents/sentiment.py — Sentiment Analysis Agent |
 | `agents/shadow_model.py` | 498 | agents/shadow_model.py — shadow probability model on the candidate ledger (WP-017, ADR-006). |
@@ -273,6 +290,6 @@ These were found and fixed in Nov 2026 sessions. Each is a *pattern* the archite
 | `data/trendlyne_analyst_fetcher.py` | 1005 | data/trendlyne_analyst_fetcher.py |
 | `data/trendlyne_fetcher.py` | 1033 | data/trendlyne_fetcher.py |
 | `data/trendlyne_fno_fetcher.py` | 563 | data/trendlyne_fno_fetcher.py |
-| `api/main.py` | 3617 | api/main.py — Bharat Intelligence FastAPI Backend |
+| `api/main.py` | 3626 | api/main.py — Bharat Intelligence FastAPI Backend |
 
-Dashboard: `dashboard/src/App.jsx` 4731 lines (single-file SPA) + `LongHorizonPanel.jsx`. Tests: 96 files.
+Dashboard: `dashboard/src/App.jsx` 4731 lines (single-file SPA) + `LongHorizonPanel.jsx`. Tests: 97 files.

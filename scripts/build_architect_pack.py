@@ -430,6 +430,12 @@ def section_residual_alpha(client) -> str:
     return ra.report(client)
 
 
+def section_postmortem(client) -> str:
+    """WP-026: why each resolved 90-day call won or lost (agents/postmortem.py)."""
+    from agents import postmortem
+    return postmortem.report(client)
+
+
 def section_open_findings(client) -> str:
     """Live checks the reviewer must not miss (computed each time, not historical prose)."""
     since = (date.today() - timedelta(days=7)).isoformat()
@@ -473,6 +479,7 @@ def main() -> None:
         ("Job ledger", lambda: section_job_ledger(client)),
         ("Candidate ledger", lambda: section_candidate_ledger(client)),
         ("Residual alpha", lambda: section_residual_alpha(client)),
+        ("Post-mortem", lambda: section_postmortem(client)),
         ("Worker schedule", section_schedule),
         ("Recent defect patterns", section_known_gaps),
         ("Code map", section_code),

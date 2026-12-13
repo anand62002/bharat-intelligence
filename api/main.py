@@ -2881,13 +2881,22 @@ async def get_performance_outcomes(
             .data or []
         )
 
+        # WP-026: why each resolved call won or lost. Never blocks: a stale cache
+        # starts one background refresh and this response carries what it has.
+        from agents import postmortem
+        labels, labels_ts = postmortem.cached_labels(_supabase)
+        for r in rows:
+            r["postmortem"] = labels.get(r.get("rec_id")) if r.get("alpha_t90") is not None else None
+
         # Group by action
         grouped: dict[str, list] = {}
         for r in rows:
             action = r.get("action", "UNKNOWN")
             grouped.setdefault(action, []).append(r)
 
-        return {"outcomes": rows, "grouped": grouped, "total": len(rows)}
+        return {"outcomes": rows, "grouped": grouped, "total": len(rows),
+                "postmortemAsOf": (datetime.fromtimestamp(labels_ts, tz=timezone.utc).isoformat()
+                                   if labels_ts else None)}
     except Exception as exc:
         log.error("performance/outcomes error: %s", exc)
         raise HTTPException(status_code=500, detail=str(exc))

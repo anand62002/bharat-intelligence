@@ -497,12 +497,15 @@ def load_fundamentals(client, yf_symbols: Iterable[str]) -> dict[str, dict]:
     return out
 
 
-def fetch_history(yf_symbols: Iterable[str], start: date, end: date) -> dict[str, Any]:
-    """{ticker: DataFrame[Close, Volume]} adjusted daily bars, one batch download."""
+def fetch_history(yf_symbols: Iterable[str], start: date, end: date,
+                  fields: tuple[str, ...] = ("Close", "Volume"),
+                  include_nifty: bool = True) -> dict[str, Any]:
+    """{ticker: DataFrame[fields]} adjusted daily bars, batch downloads of 150 tickers.
+    Also used by agents/postmortem.py (fields High/Low/Close, no Nifty)."""
     import pandas as pd
     import yfinance as yf
 
-    syms = sorted(set(yf_symbols) | {NIFTY})
+    syms = sorted(set(yf_symbols) | ({NIFTY} if include_nifty else set()))
     out: dict[str, Any] = {}
     for i in range(0, len(syms), 150):
         chunk = syms[i:i + 150]
@@ -518,9 +521,9 @@ def fetch_history(yf_symbols: Iterable[str], start: date, end: date) -> dict[str
         for sym in chunk:
             try:
                 if isinstance(df.columns, pd.MultiIndex):
-                    sub = pd.DataFrame({"Close": df["Close"][sym], "Volume": df["Volume"][sym]})
+                    sub = pd.DataFrame({f: df[f][sym] for f in fields})
                 else:
-                    sub = df[["Close", "Volume"]].copy()
+                    sub = df[list(fields)].copy()
             except KeyError:
                 continue
             sub = sub.dropna(subset=["Close"])
