@@ -377,10 +377,11 @@ def test_discovery_dry_run_logs_base_conviction_locked_for_every_promoted(monkey
     from agents import discovery_screener as ds
     monkeypatch.setattr(ds, "fetch_all_nse_equity_symbols", lambda: ["AAA.NS", "BBB.NS"])
     monkeypatch.setattr(ds, "_load_institutional_signals", lambda symbols, today, client=None: {})
+    monkeypatch.setattr(ds, "_load_momentum_signals", lambda symbols, today, client=None: {})
     monkeypatch.setattr(ds, "_load_portfolio_symbols", lambda: set())
     monkeypatch.setattr(ds, "get_nse_fii_dii", lambda: {})
     monkeypatch.setattr("agents.macro.analyse", lambda: {"signal": "NEUTRAL", "score": 50})
-    monkeypatch.setattr(ds, "prescreen", lambda s, fii_data=None, features=None, inst_signal=None: (True, ["a"] * 4))
+    monkeypatch.setattr(ds, "prescreen", lambda s, fii_data=None, features=None, inst_signal=None, momentum=None: (True, ["a"] * 4))
     monkeypatch.setattr(ds, "_run_all_agents", lambda s, macro_result=None: {
         a: {"signal": "BUY", "score": 70, "upside_pct": 30.0, "confidence": 0.7, "data_quality": "OK"}
         for a in ("technical", "fundamental", "sentiment", "institutional", "macro",

@@ -137,8 +137,9 @@ def discovery_env(monkeypatch):
     client = FakeClient()
     # Filter 7 reads Supabase through its own read client (WP-008: no live clients).
     monkeypatch.setattr(ds, "_load_institutional_signals", lambda symbols, today, client=None: {})
+    monkeypatch.setattr(ds, "_load_momentum_signals", lambda symbols, today, client=None: {})
 
-    def fake_prescreen(sym, fii_data=None, features=None, inst_signal=None):
+    def fake_prescreen(sym, fii_data=None, features=None, inst_signal=None, momentum=None):
         ok = sym in passing
         if features is not None:
             features.update(price=100.0, rsi=50.0, passed=ok, filters_passed=4 if ok else 1)
@@ -181,7 +182,8 @@ def test_200_screened_symbols_produce_200_rows(discovery_env):
     assert all(r["nifty"] == 24000.0 for r in client.rows.values())
     assert nifty_calls == [1]                      # once per run, not per symbol
     assert out.ledger_rows == 205                  # 200 screened + 5 deep updates
-    assert logged["details"] == {"candidates_written": 205}
+    assert logged["details"]["candidates_written"] == 205
+    assert logged["details"]["new_filters"]["screened"] == 200      # WP-030
 
 
 def test_deep_analysed_symbol_is_updated_not_duplicated(discovery_env):
@@ -204,7 +206,8 @@ def test_missing_table_does_not_fail_the_run(discovery_env, monkeypatch):
     out = ds.run_discovery(max_candidates=25, max_prescreen=200, save_to_db=True, inter_delay=0,
                            _run_date=RUN_DATE)
     assert len(out) == 5 and out.ledger_rows == 0
-    assert logged["details"] == {"candidates_written": 0}
+    assert logged["details"]["candidates_written"] == 0
+    assert logged["details"]["new_filters"]["screened"] == 200      # WP-030
 
 
 def test_no_save_writes_no_ledger_rows(discovery_env, monkeypatch):
@@ -236,7 +239,9 @@ def test_prescreen_records_skip_reason(monkeypatch):
     monkeypatch.setattr(ds, "get_ohlcv", lambda *a, **k: None)
     feats = {}
     assert ds.prescreen("X.NS", features=feats) == (False, [])
-    assert feats == {"passed": False, "skip_reason": "NO_OHLCV"}
+    assert {k: feats[k] for k in ("passed", "skip_reason")} == {"passed": False, "skip_reason": "NO_OHLCV"}
+    # WP-030: RS / PEAD keys are recorded for every screened symbol, even a skipped one
+    assert "rs_pct" in feats and feats["rs_pct"] is None
 
 
 # ── multibagger ───────────────────────────────────────────────────────────────

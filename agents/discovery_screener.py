@@ -401,6 +401,30 @@ _ACCUM_DELIVERY_PP     = 3.0
 _ACCUM_MIN_TURNOVER_CR = 1.0
 _ACCUM_DEAL_DAYS       = 30
 _ACCUM_INSTITUTIONS    = ("FII", "MF", "INSURANCE", "BANK")
+# Filter 8 — relative strength (WP-030, ADR-002): 126-session (~6-month)
+# close-to-close return, percentile-ranked across every listed NSE equity. Leaders
+# keep leading (tradermonty Relative Strength Ranker). Closes in
+# stock_delivery_daily are UNADJUSTED: a return below −45 % is far more often a
+# bonus/split (1:1 bonus = −50 %) than a crash, and is dropped (null), which also
+# keeps it out of the ranking.
+_RS_SESSIONS        = 126
+_RS_MIN_PCTILE      = 80.0
+_RS_SPLIT_GUARD_PCT = -45.0
+# Filter 9 — post-results drift (PEAD; tradermonty PEAD Screener): results in the
+# last 60 days, a results-session return ≥ +4 % on turnover ≥ 2× its 50-session
+# median, and the gap still held (today's close above the close before the
+# results session). Announcement time is unknown (in or after market hours), so
+# the results session is the better of the results day and the next session.
+# The table holds closes only, so "held" uses the pre-results close (the gap-fill
+# level) rather than the results-day low.
+_PEAD_WINDOW_DAYS     = 60
+_PEAD_MIN_GAP_PCT     = 4.0
+_PEAD_MIN_TURNOVER_X  = 2.0
+_PEAD_BASE_SESSIONS   = 50
+_PEAD_MIN_BASE        = 20
+# earnings_calendar rows whose date is a guess, not an announcement: a "results
+# reaction" measured on a guessed day is noise (106 of 364 rows on 13 Dec 2026).
+_PEAD_UNRELIABLE_SOURCES = ("heuristic_estimate",)
 
 
 def _get_sector_pe(sector: str) -> float:
@@ -471,11 +495,13 @@ def prescreen(
     fii_data: Optional[dict] = None,   # kept for API compatibility; no longer used for Filter 3
     features: Optional[dict] = None,   # WP-013: filled in place with what the screen computed
     inst_signal: Optional[dict] = None,  # Filter 7: from _load_institutional_signals()
+    momentum: Optional[dict] = None,     # Filters 8/9: from _load_momentum_signals() (WP-030)
 ) -> tuple[bool, list[str]]:
     """
     Run the 6 quick pre-screen filters against a single symbol.
 
-    Threshold logic: must accumulate ≥ 4 triggers (absolute count).
+    Threshold logic: must accumulate ≥ _MIN_PRESCREEN_PASS (3) triggers (absolute
+    count; it has been 3 since BF-2 — older text here said 4).
     - Filters 1–5 always evaluated (OHLCV + screener.in data).
     - Filter 6 (DVM) only evaluated when TRENDLYNE_SESSION env var is set;
       silently skipped when unavailable (no impact on threshold).
@@ -497,7 +523,11 @@ def prescreen(
          Optional — fires only when TRENDLYNE_SESSION is configured.
       7. Institutions accumulating (delivery-backed buying or net institutional
          bulk/block deals) — see _load_institutional_signals(). Counts toward
-         the same ≥ 4.
+         the same threshold.
+      8. Relative-strength leader: 126-session return ≥ 80th percentile of
+         all listed NSE equities (WP-030).
+      9. Post-results drift: results ≤ 60 days ago, results-session return
+         ≥ +4 % on ≥ 2× median turnover, gap still held (WP-030).
 
     Filter 3 was changed from index-level FII net flow (market-wide aggregate,
     same value for ALL stocks = methodologically wrong) to stock-specific
@@ -513,6 +543,12 @@ def prescreen(
     """
     triggers: list[str] = []
     feat: dict = features if features is not None else {}
+    # WP-030: raw RS / PEAD values for every screened symbol, fired or not, so
+    # the candidate ledger can evaluate the filters (recorded before any skip).
+    rs_pead = momentum or {}
+    for k in ("rs_pct", "rs_return_pct", "pead_gap_pct", "pead_days_since", "pead_turnover_x",
+              "pead_held"):
+        feat[k] = rs_pead.get(k)
 
     # ── Fetch OHLCV ───────────────────────────────────────────────────────────
     df = get_ohlcv(symbol, period="1y")
@@ -725,9 +761,17 @@ def prescreen(
         if inst_signal.get("accumulating"):
             triggers.append(f"Institutions accumulating: {inst_signal.get('reason')}")
 
-    # Threshold: ≥ 4 triggers must fire (absolute count, not percentage)
-    # With DVM available (6 filters): still only 4 required → more opportunities.
-    # Without DVM (5 filters):        same 4-of-5 requirement as before.
+    # Filter 8: relative-strength leader (top fifth of the NSE EQ universe, 6 months)
+    if rs_pead.get("rs_leader"):
+        triggers.append(f"Relative strength {rs_pead['rs_pct']:.0f}th pct "
+                        f"({rs_pead['rs_return_pct']:+.1f}% over {_RS_SESSIONS} sessions)")
+    # Filter 9: post-results drift — strong results reaction that has held
+    if rs_pead.get("pead"):
+        triggers.append(f"Post-results drift: {rs_pead['pead_gap_pct']:+.1f}% on results "
+                        f"({rs_pead['pead_turnover_x']:.1f}x turnover) {rs_pead['pead_days_since']}d ago, held")
+
+    # Threshold: ≥ _MIN_PRESCREEN_PASS (3) real triggers, however many filters
+    # could fire (DVM and Filters 7–9 add chances, not requirements).
     threshold = _MIN_PRESCREEN_PASS
     real_hits = sum(1 for t in triggers if not t.startswith("["))
     passes = real_hits >= threshold
@@ -777,6 +821,148 @@ def _load_institutional_signals(symbols: list[str], today: date, client=None) ->
         log.warning("Filter 7: institutional data unavailable (%s) — filter skipped today", exc)
         return {}
     return {s: _accumulation(delivery.get(s, []), deals.get(s)) for s in nse}
+
+
+# ── Filters 8 / 9 (WP-030) ───────────────────────────────────────────────────
+
+_RS_CACHE: dict[str, dict] = {}     # {latest session: {symbol: (return %, percentile)}}
+
+
+def _rs_universe(client, today: date) -> dict[str, tuple[float, float]]:
+    """
+    {symbol: (126-session return %, percentile 0–100)} for every NSE EQ stock,
+    from two sessions' closes. ~8 queries, independent of slice size; cached
+    per process per session.
+    """
+    import pandas as pd
+    from data import nse_archives
+    sessions = nse_archives.session_dates(client, today, _RS_SESSIONS + 1)
+    if len(sessions) < _RS_SESSIONS + 1:
+        log.warning("Filter 8: only %d sessions of delivery data (need %d) — run "
+                    "python -m data.nse_archives --backfill-delivery 200", len(sessions), _RS_SESSIONS + 1)
+        return {}
+    start, end = sessions[0], sessions[-1]
+    if end in _RS_CACHE:
+        return _RS_CACHE[end]
+    now, then = nse_archives.closes_on(client, end), nse_archives.closes_on(client, start)
+    rets = {}
+    for sym, c in now.items():
+        p0 = then.get(sym)
+        if p0 and p0 > 0:
+            r = (c / p0 - 1) * 100
+            if r > _RS_SPLIT_GUARD_PCT:
+                rets[sym] = r
+    if not rets:
+        return {}
+    ser = pd.Series(rets)
+    pct = ser.rank(pct=True, method="average") * 100
+    out = {s: (round(float(ser[s]), 2), round(float(pct[s]), 1)) for s in ser.index}
+    _RS_CACHE.clear()
+    _RS_CACHE[end] = out
+    log.info("Filter 8: %d-session returns for %d listed NSE equities (%s → %s)",
+             _RS_SESSIONS, len(out), start, end)
+    return out
+
+
+def _pead(rows: list[dict], results_on: date, today: date) -> dict:
+    """
+    Filter 9 rule for one stock: rows = its EQ delivery rows (oldest first) and
+    results_on = its results date. Empty dict when the history cannot say.
+    """
+    if not rows:
+        return {}
+    dates = [str(r["trade_date"])[:10] for r in rows]
+    key = results_on.isoformat()
+    after = [i for i, d in enumerate(dates) if d >= key]
+    if not after or after[0] < _PEAD_MIN_BASE:
+        return {}                                    # no session on/after results, or no baseline
+    cands = [i for i in after[:2] if i >= 1 and rows[i].get("close") and rows[i - 1].get("close")]
+    if dates[after[0]] != key:                       # results on a holiday → only the next session
+        cands = cands[:1]
+    if not cands:
+        return {}
+    def ret(i):
+        return (float(rows[i]["close"]) / float(rows[i - 1]["close"]) - 1) * 100
+    i = max(cands, key=ret)
+    gap = ret(i)
+    if gap <= _RS_SPLIT_GUARD_PCT:                   # unadjusted bonus/split on results day
+        return {}
+    base = [float(r["turnover_lacs"]) for r in rows[max(0, after[0] - _PEAD_BASE_SESSIONS):after[0]]
+            if r.get("turnover_lacs")]
+    if len(base) < _PEAD_MIN_BASE or not rows[i].get("turnover_lacs"):
+        return {}
+    base.sort()
+    mid = len(base) // 2
+    median = base[mid] if len(base) % 2 else (base[mid - 1] + base[mid]) / 2
+    tx = float(rows[i]["turnover_lacs"]) / median if median > 0 else None
+    held = float(rows[-1]["close"]) > float(rows[i - 1]["close"])
+    out = {"pead_gap_pct": round(gap, 2), "pead_days_since": (today - results_on).days,
+           "pead_turnover_x": round(tx, 2) if tx is not None else None, "pead_held": held,
+           "pead_results_date": key}
+    out["pead"] = bool(gap >= _PEAD_MIN_GAP_PCT and tx is not None and tx >= _PEAD_MIN_TURNOVER_X and held)
+    return out
+
+
+def _load_momentum_signals(symbols: list[str], today: date, client=None) -> dict[str, dict]:
+    """
+    Filters 8 and 9 for the whole slice: {NSE symbol: {rs_pct, rs_return_pct,
+    rs_leader, pead_*, pead}}. Reads our own tables in a bounded number of
+    queries (RS ~8 for the universe; PEAD 1 + one per 6 reporting symbols).
+    Returns {} when the database is unavailable — the filters then never fire.
+    """
+    from agents.institutional import _nse_symbol
+    if client is None:
+        client = _read_client()
+    if client is None or not symbols:
+        return {}
+    nse = sorted({_nse_symbol(s) for s in symbols})
+    out: dict[str, dict] = {s: {} for s in nse}
+    try:
+        rs = _rs_universe(client, today)
+        for s in nse:
+            if s in rs:
+                ret, pct = rs[s]
+                out[s].update(rs_return_pct=ret, rs_pct=pct, rs_leader=pct >= _RS_MIN_PCTILE)
+    except Exception as exc:
+        log.warning("Filter 8: relative strength unavailable (%s) — filter skipped today", exc)
+    try:
+        from data import nse_archives
+        since = today - timedelta(days=_PEAD_WINDOW_DAYS)
+        reported: dict[str, date] = {}
+        for i in range(0, len(nse), 100):
+            for r in (client.table("earnings_calendar").select("symbol,earnings_date,source")
+                      .in_("symbol", nse[i:i + 100]).gte("earnings_date", since.isoformat())
+                      .lte("earnings_date", today.isoformat()).execute().data or []):
+                if r.get("source") in _PEAD_UNRELIABLE_SOURCES:
+                    continue
+                d = date.fromisoformat(str(r["earnings_date"])[:10])
+                if d > reported.get(r["symbol"], date.min):
+                    reported[r["symbol"]] = d                 # the latest results in the window
+        if reported:
+            first = min(reported.values())
+            hist = nse_archives.history(client, sorted(reported), first - timedelta(days=80), per_query=6)
+            for s, d in reported.items():
+                out.setdefault(s, {}).update(_pead(hist.get(s, []), d, today))
+    except Exception as exc:
+        log.warning("Filter 9: post-results data unavailable (%s) — filter skipped today", exc)
+    return out
+
+
+def _new_filter_counts(features_by_symbol: dict[str, dict]) -> dict:
+    """daily_runs.details: how many passes Filters 8 and 9 fired on, and how many
+    passes they decided (the symbol would have missed the ≥4 bar without it)."""
+    out = {}
+    for name, prefix in (("filter8_relative_strength", "Relative strength"),
+                         ("filter9_post_results_drift", "Post-results drift")):
+        fired = [f for f in features_by_symbol.values()
+                 if any(str(t).startswith(prefix) for t in f.get("triggers") or [])]
+        passed = [f for f in fired if f.get("passed")]
+        out[name] = {"fired": len(fired), "passes": len(passed),
+                     "decisive": sum(1 for f in passed
+                                     if (f.get("filters_passed") or 0) - 1 < _MIN_PRESCREEN_PASS)}
+    out["features_rs_pct"] = sum(1 for f in features_by_symbol.values() if f.get("rs_pct") is not None)
+    out["screened"] = len(features_by_symbol)
+    return out
 
 
 def _read_client():
@@ -1659,7 +1845,7 @@ def run_discovery(
            - use_extended_universe=False → fetch_nifty500_symbols() (NIFTY 500 subset)
         2. Exclude portfolio holdings
         3. Select today's deterministic slice of max_prescreen symbols
-        4. Pre-screen all slice symbols (fast 4-of-5 filters) — no early exit
+        4. Pre-screen all slice symbols (≥3 of the quick filters) — no early exit
         5. Run all 7 agents on up to max_candidates symbols that passed pre-screen
         6. Classify CRITICAL / STANDARD opportunities
         7. Save to Supabase recommendations table
@@ -1744,13 +1930,21 @@ def run_discovery(
     log.info("Filter 7: %d/%d symbols show institutional accumulation",
              sum(1 for v in inst_signals.values() if v.get("accumulating")), len(slice_symbols))
     from agents.institutional import _nse_symbol as _inst_sym
+    momentum = _load_momentum_signals(slice_symbols, today)
+    log.info("Filter 8: %d/%d symbols are relative-strength leaders (≥%.0fth pct; %d ranked)",
+             sum(1 for v in momentum.values() if v.get("rs_leader")), len(slice_symbols),
+             _RS_MIN_PCTILE, sum(1 for v in momentum.values() if v.get("rs_pct") is not None))
+    log.info("Filter 9: %d/%d symbols show post-results drift (%d reported in %dd)",
+             sum(1 for v in momentum.values() if v.get("pead")), len(slice_symbols),
+             sum(1 for v in momentum.values() if "pead_gap_pct" in v), _PEAD_WINDOW_DAYS)
 
     for symbol in slice_symbols:
         feats: dict = {}
         features_by_symbol[symbol] = feats
         try:
             passes, triggers = prescreen(symbol, fii_data=fii_data, features=feats,
-                                         inst_signal=inst_signals.get(_inst_sym(symbol)))
+                                         inst_signal=inst_signals.get(_inst_sym(symbol)),
+                                         momentum=momentum.get(_inst_sym(symbol)))
             feats.setdefault("passed", bool(passes))
             if passes:
                 screened.append((symbol, triggers))
@@ -1761,6 +1955,11 @@ def run_discovery(
         time.sleep(inter_delay)
 
     log.info("Pre-screen complete: %d/%d passed", len(screened), len(slice_symbols))
+    new_filters = _new_filter_counts(features_by_symbol)
+    log.info("Filter 8 contributed to %(passes)d passes (%(decisive)d decisive); fired on %(fired)d",
+             new_filters["filter8_relative_strength"])
+    log.info("Filter 9 contributed to %(passes)d passes (%(decisive)d decisive); fired on %(fired)d",
+             new_filters["filter9_post_results_drift"])
 
     # ── 5b. Candidate ledger: one row per screened symbol (WP-013, ADR-002) ──
     # Dry runs (--no-save) write nothing. The Nifty level is fetched once.
@@ -2103,6 +2302,7 @@ def run_discovery(
         discovery_symbols  = discovery_syms,
         run_date           = today,
         details            = {"candidates_written": ledger_rows_written,
+                              "new_filters": new_filters,           # WP-030
                               **_gate_run_details(gate_ctx, gate_verdicts)},
     )
 

@@ -303,6 +303,66 @@ def _upsert(client, table: str, rows: list[dict], on_conflict: str) -> int:
     return n
 
 
+# ── Readers for the discovery screen (WP-030) ───────────────────────────────
+# PostgREST pages at 1,000 rows; aggregates are disabled (PGRST123).
+PAGE = 1000
+CALENDAR_SESSION = "RELIANCE"    # always traded: its rows give the session calendar
+
+
+def session_dates(client, until: date, n: int) -> list[str]:
+    """The last n trading sessions on or before `until` (oldest first), from one
+    liquid stock's delivery rows. One query."""
+    rows = (client.table("stock_delivery_daily").select("trade_date")
+            .eq("symbol", CALENDAR_SESSION).eq("series", "EQ")
+            .lte("trade_date", until.isoformat()).order("trade_date", desc=True)
+            .limit(n).execute().data or [])
+    return sorted(str(r["trade_date"])[:10] for r in rows)
+
+
+def closes_on(client, trade_date: str) -> dict[str, float]:
+    """
+    {symbol: close} for every listed equity on one session (paged). All equity
+    series, EQ preferred: a stock moves between EQ and BE/SM (trade-to-trade,
+    SME) without its price changing, so a 6-month return must span the move.
+    """
+    out: dict[str, tuple[bool, float]] = {}
+    start = 0
+    while True:
+        rows = (client.table("stock_delivery_daily").select("symbol,series,close")
+                .eq("trade_date", trade_date).in_("series", sorted(DELIVERY_SERIES))
+                .order("symbol").order("series")
+                .range(start, start + PAGE - 1).execute().data or [])
+        for r in rows:
+            if r.get("close"):
+                eq = r.get("series") == "EQ"
+                if eq or r["symbol"] not in out:
+                    out[r["symbol"]] = (eq, float(r["close"]))
+        if len(rows) < PAGE:
+            return {sym: c for sym, (_eq, c) in out.items()}
+        start += PAGE
+
+
+def history(client, symbols: list[str], since: date, per_query: int = 5) -> dict[str, list[dict]]:
+    """
+    {symbol: [{trade_date, close, turnover_lacs}, …] oldest first, one row per
+    session} since `since`, across equity series (EQ preferred on a session that
+    has two). `per_query` symbols per request keeps each under one page.
+    """
+    by: dict[str, dict[str, dict]] = {s: {} for s in symbols}
+    for i in range(0, len(symbols), per_query):
+        rows = (client.table("stock_delivery_daily")
+                .select("symbol,series,trade_date,close,turnover_lacs")
+                .in_("symbol", symbols[i:i + per_query]).in_("series", sorted(DELIVERY_SERIES))
+                .gte("trade_date", since.isoformat()).order("trade_date")
+                .limit(PAGE).execute().data or [])
+        for r in rows:
+            day = str(r["trade_date"])[:10]
+            seen = by.setdefault(r["symbol"], {})
+            if r.get("series") == "EQ" or day not in seen:
+                seen[day] = r
+    return {s: [d[k] for k in sorted(d)] for s, d in by.items()}
+
+
 def _get_client():
     from data.candidate_ledger import get_client
     return get_client()

@@ -1067,8 +1067,11 @@ class TestRunDiscovery:
         # prescreen always passes
         monkeypatch.setattr(
             "agents.discovery_screener.prescreen",
-            lambda sym, fii_data=None, features=None, inst_signal=None: (passes, ["RSI ok", "PE ok", "EMA200 ok", "Revenue ok"]),
+            lambda sym, fii_data=None, features=None, inst_signal=None, momentum=None:
+                (passes, ["RSI ok", "PE ok", "EMA200 ok", "Revenue ok"]),
         )
+        monkeypatch.setattr("agents.discovery_screener._load_momentum_signals",
+                            lambda symbols, today, client=None: {})
         # portfolio: empty
         monkeypatch.setattr(
             "agents.discovery_screener._load_portfolio_symbols",
@@ -1314,3 +1317,253 @@ def test_upside_basis_non_buy_technical_does_not_crash(tech, fii, dii, expect):
           "institutional": {"fii_change_1q_pp": fii, "dii_change_1q_pp": dii},
           "macro": {"signal": "NEUTRAL"}, "historical_rag": {"signal": "NO_DATA"}}
     assert expect in _upside_basis("UNIVASTU.NS", ar, "STANDARD")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WP-030: Filter 8 (relative strength) and Filter 9 (post-results drift)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class _Res:
+    def __init__(self, data):
+        self.data = data
+
+
+class _ArchQ:
+    """Minimal PostgREST query over in-memory rows (stock_delivery_daily, earnings_calendar)."""
+
+    def __init__(self, db, table):
+        self.db, self.table, self.f, self.rng, self.lim, self.desc = db, table, [], None, None, False
+        self.order_col = None
+
+    def select(self, *a, **k): return self
+
+    def eq(self, c, v):
+        self.f.append(lambda r: r.get(c) == v); return self
+
+    def in_(self, c, vs):
+        vs = set(vs); self.f.append(lambda r: r.get(c) in vs); return self
+
+    def gte(self, c, v):
+        self.f.append(lambda r: str(r.get(c)) >= str(v)); return self
+
+    def lte(self, c, v):
+        self.f.append(lambda r: str(r.get(c)) <= str(v)); return self
+
+    def order(self, c, desc=False):
+        if self.order_col is None:
+            self.order_col, self.desc = c, desc
+        return self
+
+    def limit(self, n):
+        self.lim = n; return self
+
+    def range(self, a, b):
+        self.rng = (a, b); return self
+
+    def execute(self):
+        self.db.queries += 1
+        rows = [r for r in self.db.tables.get(self.table, []) if all(f(r) for f in self.f)]
+        if self.order_col:
+            rows.sort(key=lambda r: str(r.get(self.order_col)), reverse=self.desc)
+        if self.rng:
+            rows = rows[self.rng[0]:self.rng[1] + 1]
+        if self.lim:
+            rows = rows[:self.lim]
+        return _Res(rows)
+
+
+class _ArchDB:
+    def __init__(self, tables):
+        self.tables, self.queries = tables, 0
+
+    def table(self, name):
+        return _ArchQ(self, name)
+
+
+def _sessions(n, end=date(2026, 12, 11)):
+    out, d = [], end
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d)
+        d -= timedelta(days=1)
+    return sorted(out)
+
+
+SESS = _sessions(200)
+
+
+def _path(sym, closes, turnover=None, series="EQ"):
+    turnover = turnover or [100.0] * len(closes)
+    days = SESS[-len(closes):]
+    return [{"symbol": sym, "series": series, "trade_date": d.isoformat(), "close": c,
+             "turnover_lacs": t} for d, c, t in zip(days, closes, turnover)]
+
+
+def _universe(n=50):
+    """RELIANCE (the session calendar) + S00..S49 with 126-session returns 0 %, 2 %, … 98 %."""
+    rows = _path("RELIANCE", [100.0] * 200)
+    for k in range(n):
+        start, end = 100.0, 100.0 * (1 + 2 * k / 100)
+        closes = [start] * 73 + [start + (end - start) * j / 126 for j in range(127)]
+        rows += _path(f"S{k:02d}", closes)
+    return rows
+
+
+@pytest.fixture(autouse=True)
+def _clear_rs_cache():
+    from agents import discovery_screener as ds
+    ds._RS_CACHE.clear()
+    yield
+    ds._RS_CACHE.clear()
+
+
+def test_rs_percentile_on_fixture_universe():
+    from agents import discovery_screener as ds
+    db = _ArchDB({"stock_delivery_daily": _universe(), "earnings_calendar": []})
+    sig = ds._load_momentum_signals(["S49.NS", "S39.NS", "S38.NS", "S00.NS"], date(2026, 12, 13), db)
+    assert sig["S49"]["rs_return_pct"] == pytest.approx(98.0)
+    assert sig["S49"]["rs_pct"] == 100.0 and sig["S49"]["rs_leader"]
+    # 51 ranked (RELIANCE flat at 0 %, tied with S00): S39 is 41st → 80.4th pct, S38 40th → 78.4th
+    assert sig["S39"]["rs_pct"] == pytest.approx(80.4) and sig["S39"]["rs_leader"]
+    assert not sig["S38"]["rs_leader"]
+    assert sig["S00"]["rs_pct"] < 5
+
+
+def test_rs_split_guard_and_missing_history_are_null():
+    from agents import discovery_screener as ds
+    rows = _universe(10)
+    rows += _path("BONUS", [200.0] * 150 + [100.0] * 50)          # 1:1 bonus: −50 % unadjusted
+    rows += _path("NEWLIST", [100.0] * 30)                         # listed 30 sessions ago
+    rows += [dict(r, series="BE") for r in _path("SERIESMOVE", [100.0] * 200)[:100]]   # T2T, then EQ
+    rows += _path("SERIESMOVE", [150.0] * 100)
+    db = _ArchDB({"stock_delivery_daily": rows, "earnings_calendar": []})
+    sig = ds._load_momentum_signals(["BONUS", "NEWLIST", "SERIESMOVE"], date(2026, 12, 13), db)
+    assert sig["BONUS"].get("rs_pct") is None
+    assert sig["NEWLIST"].get("rs_pct") is None
+    assert sig["SERIESMOVE"]["rs_return_pct"] == pytest.approx(50.0)  # BE then EQ: one stock
+
+
+def test_rs_needs_enough_sessions(caplog):
+    from agents import discovery_screener as ds
+    db = _ArchDB({"stock_delivery_daily": _path("RELIANCE", [100.0] * 60) + _path("AAA", [1.0] * 60),
+                  "earnings_calendar": []})
+    sig = ds._load_momentum_signals(["AAA"], date(2026, 12, 13), db)
+    assert sig["AAA"] == {} and "backfill-delivery" in caplog.text
+
+
+def _pead_rows(gap_pct=6.0, results_turnover=300.0, today_close=None):
+    """60 flat sessions at 100 (turnover 100), a results session, then 9 more sessions."""
+    closes = [100.0] * 60 + [100.0 * (1 + gap_pct / 100)] + [today_close or 105.0] * 9
+    turnover = [100.0] * 60 + [results_turnover] + [100.0] * 9
+    return _path("PEAD", closes, turnover)
+
+
+def _results_day(rows):
+    return date.fromisoformat(rows[60]["trade_date"])
+
+
+@pytest.mark.parametrize("kw,fires", [
+    ({}, True),                                        # +6 % on 3× turnover, held at 105
+    ({"gap_pct": 3.0}, False),                         # reaction under +4 %
+    ({"results_turnover": 150.0}, False),              # turnover only 1.5× its median
+    ({"today_close": 99.0}, False),                    # gap filled: back below the pre-results close
+])
+def test_pead_fires_only_when_all_three_hold(kw, fires):
+    from agents import discovery_screener as ds
+    rows = _pead_rows(**kw)
+    out = ds._pead(rows, _results_day(rows), date(2026, 12, 13))
+    assert out["pead"] is fires
+    assert out["pead_days_since"] == (date(2026, 12, 13) - _results_day(rows)).days
+
+
+def test_pead_after_hours_results_use_next_session():
+    from agents import discovery_screener as ds
+    rows = _pead_rows()
+    announced = date.fromisoformat(rows[59]["trade_date"])           # results after the close of day 59
+    out = ds._pead(rows, announced, date(2026, 12, 13))
+    assert out["pead"] and out["pead_gap_pct"] == pytest.approx(6.0)
+
+
+def test_pead_missing_history_is_empty():
+    from agents import discovery_screener as ds
+    rows = _pead_rows()[50:]                                          # only 10 sessions before results
+    assert ds._pead(rows, _results_day(_pead_rows()), date(2026, 12, 13)) == {}
+    assert ds._pead([], date(2026, 12, 1), date(2026, 12, 13)) == {}
+
+
+def test_pead_ignores_estimated_results_dates():
+    from agents import discovery_screener as ds
+    rows = _universe(3) + _pead_rows()
+    rd = _results_day(_pead_rows()).isoformat()
+    db = _ArchDB({"stock_delivery_daily": rows, "earnings_calendar": [
+        {"symbol": "PEAD", "earnings_date": rd, "source": "heuristic_estimate"}]})
+    assert "pead" not in ds._load_momentum_signals(["PEAD"], date(2026, 12, 13), db)["PEAD"]
+    db.tables["earnings_calendar"][0]["source"] = "yfinance"
+    assert ds._load_momentum_signals(["PEAD"], date(2026, 12, 13), db)["PEAD"]["pead"] is True
+
+
+def test_query_count_per_slice_is_bounded():
+    from agents import discovery_screener as ds
+    rows = _universe(50)
+    cal = []
+    for k in range(50):
+        cal.append({"symbol": f"S{k:02d}", "earnings_date": SESS[-20].isoformat(), "source": "yfinance"})
+    db = _ArchDB({"stock_delivery_daily": rows, "earnings_calendar": cal})
+    ds._load_momentum_signals([f"S{k:02d}" for k in range(50)], date(2026, 12, 13), db)
+    # RS: 1 calendar + 2 dates × 1 page; PEAD: 1 calendar query + ceil(50 / 6) history queries
+    assert db.queries <= 1 + 2 + 1 + 9
+    db.queries = 0
+    ds._load_momentum_signals([f"S{k:02d}" for k in range(50)], date(2026, 12, 13), db)
+    assert db.queries <= 1 + 1 + 9                                     # RS ranking cached
+
+
+def test_prescreen_fires_filters_8_and_9_and_records_features():
+    from agents import discovery_screener as ds
+    feats = {}
+    mom = {"rs_pct": 91.0, "rs_return_pct": 38.2, "rs_leader": True, "pead": True,
+           "pead_gap_pct": 6.1, "pead_turnover_x": 3.2, "pead_days_since": 12, "pead_held": True}
+    with patch("agents.discovery_screener.get_ohlcv", return_value=None):
+        ds.prescreen("AAA.NS", features=feats, momentum=mom)      # skipped: no OHLCV
+    assert feats["rs_pct"] == 91.0 and feats["pead_gap_pct"] == 6.1 and feats["pead_days_since"] == 12
+    assert feats["skip_reason"] == "NO_OHLCV"
+
+
+def test_prescreen_triggers_for_filters_8_and_9(monkeypatch):
+    from agents import discovery_screener as ds
+    import pandas as pd
+    import numpy as np
+    df = pd.DataFrame({"Close": np.linspace(100, 90, 250), "High": np.linspace(101, 91, 250),
+                       "Low": np.linspace(99, 89, 250), "Volume": [1e5] * 250})
+    monkeypatch.setattr(ds, "get_ohlcv", lambda *a, **k: df)
+    monkeypatch.setattr(ds, "get_screener_data", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr("data.fetchers.get_screener_data", lambda *a, **k: None)
+    mom = {"rs_pct": 91.0, "rs_return_pct": 38.2, "rs_leader": True, "pead": True,
+           "pead_gap_pct": 6.1, "pead_turnover_x": 3.2, "pead_days_since": 12, "pead_held": True}
+    _, trig = ds.prescreen("AAA.NS", momentum=mom)
+    assert any(t.startswith("Relative strength 91th pct (+38.2%") for t in trig)
+    assert any(t.startswith("Post-results drift: +6.1% on results (3.2x turnover) 12d ago") for t in trig)
+    _, trig = ds.prescreen("AAA.NS", momentum={"rs_pct": 50.0, "rs_leader": False})
+    assert not any(t.startswith(("Relative strength", "Post-results")) for t in trig)
+
+
+def test_new_filter_counts_reports_passes_and_decisive():
+    from agents import discovery_screener as ds
+    feats = {
+        "A": {"passed": True, "filters_passed": 4, "triggers": ["x", "y", "z", "Relative strength 90th"]},
+        "B": {"passed": True, "filters_passed": 6, "triggers": ["Relative strength 85th", "Post-results drift"]},
+        "C": {"passed": False, "filters_passed": 2, "triggers": ["Post-results drift"], "rs_pct": 10.0},
+        "D": {"passed": False, "rs_pct": 40.0},
+    }
+    out = ds._new_filter_counts(feats)
+    # pass bar is _MIN_PRESCREEN_PASS (3): A passed with 4 → would still pass without F8
+    assert out["filter8_relative_strength"] == {"fired": 2, "passes": 2, "decisive": 0}
+    feats["A"]["filters_passed"] = ds._MIN_PRESCREEN_PASS
+    assert ds._new_filter_counts(feats)["filter8_relative_strength"]["decisive"] == 1
+    assert out["filter9_post_results_drift"] == {"fired": 2, "passes": 1, "decisive": 0}
+    assert out["features_rs_pct"] == 2 and out["screened"] == 4
+
+
+def test_momentum_loader_without_db_returns_empty():
+    from agents import discovery_screener as ds
+    with patch.object(ds, "_read_client", return_value=None):
+        assert ds._load_momentum_signals(["AAA"], date(2026, 12, 13)) == {}
