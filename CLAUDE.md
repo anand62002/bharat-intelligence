@@ -134,6 +134,13 @@ Stock analysis/
 │   │                           #   until ≥20 picks resolved at 1y with ≥60% beating Nifty. Stop −35%;
 │   │                           #   after peak ≥2× entry, trail 30% below peak; THESIS_BROKEN exits.
 │   │                           #   Outcomes t+180/365/730. get_summary() → GET /api/long_horizon
+│   ├── residual_alpha.py       # WP-025: OLS of 90d alpha on entry beta/momentum/size/liquidity/sector,
+│   │                           #   week-clustered SEs → is our alpha skill or exposure? (evidence pack +
+│   │                           #   scripts/residual_alpha_report.py). 13 Dec: raw −0.2, residual +0.2 pts — no edge
+│   ├── postmortem.py           # WP-026: why each resolved 90d call won/lost, deterministic, computed on read:
+│   │                           #   MARKET_DRAG > STOPPED_THEN_RECOVERED > THESIS_BROKE > TIMING > WORKED > NO_EDGE
+│   │                           #   (NO_DATA without a path). Evidence pack table + `postmortem` on
+│   │                           #   /api/performance/outcomes (6h background cache, never blocks)
 │   ├── rec_outcome_seeder.py   # P5-C: seeds PENDING recommendation_outcomes rows for new recs (06:55 IST)
 │   ├── backtester.py           # Walk-forward backtest on NIFTY 500 quality universe (monthly)
 │   ├── base.py                 # DataCompletenessValidator — pre-signal data-quality gate shared by agents
