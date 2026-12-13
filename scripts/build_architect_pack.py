@@ -424,6 +424,12 @@ def section_candidate_ledger(client) -> str:
     return candidate_sections(rows)
 
 
+def section_residual_alpha(client) -> str:
+    """WP-025: alpha left after beta, momentum, size, liquidity and sector (agents/residual_alpha.py)."""
+    from agents import residual_alpha as ra
+    return ra.report(client)
+
+
 def section_open_findings(client) -> str:
     """Live checks the reviewer must not miss (computed each time, not historical prose)."""
     since = (date.today() - timedelta(days=7)).isoformat()
@@ -466,6 +472,7 @@ def main() -> None:
         ("Pipeline runs by pipeline", lambda: section_pipeline_health(client)),
         ("Job ledger", lambda: section_job_ledger(client)),
         ("Candidate ledger", lambda: section_candidate_ledger(client)),
+        ("Residual alpha", lambda: section_residual_alpha(client)),
         ("Worker schedule", section_schedule),
         ("Recent defect patterns", section_known_gaps),
         ("Code map", section_code),

@@ -1,10 +1,10 @@
 # Bharat Intelligence — Current State Evidence Pack
 
-> Generated 2026-11-21 by `scripts/build_architect_pack.py` from the code and the live database. Facts only — no recommendations. Aggregates only, no personal holdings.
+> Generated 2026-12-13 by `scripts/build_architect_pack.py` from the code and the live database. Facts only — no recommendations. Aggregates only, no personal holdings.
 
 ## Findings (computed)
 
-1. Portfolio pipeline, last 7 days: 192 published rows (0 holding reviews), 0 suppressed — publishing.
+1. Portfolio pipeline, last 7 days: 192 published rows (192 holding reviews), 6 suppressed — publishing.
 2. **Validation evidence disagrees with live evidence.** The technical-only backtest beats Nifty ~62–66% of the time; live discovery calls beat it ~46–50% (see the measured-outcomes section, with intervals). The backtest is survivorship-biased and tests a different strategy (WP-022).
 
 ## Models in production
@@ -18,25 +18,25 @@
 
 ## Measured outcomes — 90-day discovery calls
 
-- Tracked discovery calls: **240** (outcome rows) — non-discovery: 231
-- Resolved at 90 days: **157**, beat Nifty **49.7% [43.2–56.2] (n=157)**, median alpha -0.26%
-- Live (unresolved) alpha median -2.24% over 240 calls
-- Calibration (1 call/symbol/30d, Beta-shrunk): n=96, overall beat-Nifty 45.8%
-  - by raw signal band: 0–70: 40.7% (n=16), 70–80: 54.6% (n=35), 80–90: 44.2% (n=32), 90–101: 37.3% (n=13)
+- Tracked discovery calls: **249** (outcome rows) — non-discovery: 775
+- Resolved at 90 days: **177**, beat Nifty **48.0% [41.9–54.2] (n=177)**, median alpha -0.69%
+- Live (unresolved) alpha median -1.94% over 243 calls
+- Calibration (1 call/symbol/30d, Beta-shrunk): n=109, overall beat-Nifty 44.0%
+  - by raw signal band: 0–70: 40.0% (n=21), 70–80: 54.8% (n=40), 80–90: 39.6% (n=34), 90–101: 35.0% (n=14)
   - Note: the raw score was published as 'confidence' until 2026-11-10 and ran INVERSELY to outcomes.
-- Live discovery calls by status: {'WEAKENED': 26, 'ACTIVE': 39}
+- Live discovery calls by status: {'WEAKENED': 30, 'ACTIVE': 30}
 
 ## Paper portfolios
 
-- 90-day paper book (auto-follows discovery BUYs): deployed ₹1,737,774, total P&L ₹-30,491 (**-1.75%**), same-trades Nifty -0.96%, alpha **-0.8%**
-- Exits {'HORIZON': 157, 'TARGET': 3, 'STOPLOSS': 40}
+- 90-day paper book (auto-follows discovery BUYs): deployed ₹1,837,936, total P&L ₹-25,075 (**-1.36%**), same-trades Nifty -0.54%, alpha **-0.82%**
+- Exits {'HORIZON': 154, 'STOPLOSS': 40, 'TARGET': 6}
 
 | Rec source | Positions | Open | Closed | Closed win rate | Closed beat-Nifty rate | Median closed alpha |
 |---|---|---|---|---|---|---|
-| discovery | 344 | 43 | 301 | 33.9% [29.6–38.5] (n=301) | 42.2% [36.7–48.0] (n=206) | -2.74% |
+| discovery | 360 | 41 | 319 | 34.8% [30.6–39.3] (n=319) | 42.4% [37.1–47.9] (n=224) | -2.79% |
 
-- Position sizes: {'Half position (2.5%)': 343, 'Base position (2.5%)': 1} (WP-019: BASE until a band's 90% lower bound clears 55%)
-- Long-horizon multibagger track (started 2026-11-11): 30 active picks, 30 open paper positions, total P&L -3.34%. Conviction sizing LOCKED (0/20 resolved).
+- Position sizes: {'Half position (2.5%)': 354, 'Base position (2.5%)': 6} (WP-019: BASE until a band's 90% lower bound clears 55%)
+- Long-horizon multibagger track (started 2026-11-11): 47 active picks, 47 open paper positions, total P&L 0.88%. Conviction sizing LOCKED (0/20 resolved).
 
 ## Walk-forward backtest (latest run per split)
 
@@ -54,44 +54,52 @@ Technical rule only (RSI 40-65 + price > EMA200 + MACD cross), not the live mult
 
 Runs per pipeline, all time (`select pipeline, count(*) from daily_runs group by 1`):
 
-- orchestrator runs: 9
-- discovery runs: 288
-- other pipelines: breeze_token_refresh 7, discovery_rescorer 7, earnings_calendar 7, forward_poller 7, gift_nifty_fetch 7, job_watchdog 7, long_horizon_book 7, market_digest_closing 7, market_digest_morning 7, multibagger_review 1, multibagger_screen 7, options_snapshot 7, outcome_tracker 7, paper_portfolio_open 7, paper_portfolio_update 7, performance_tracker 7, portfolio_monitor 28, rec_outcome_seeder 7, regime_detector 7, research_agent 7, target_updater 7, weekly_audit 1
+- orchestrator runs: 31
+- discovery runs: 310
+- other pipelines: backtest 1, breeze_token_refresh 7, discovery_rescorer 28, earnings_calendar 29, forward_poller 28, gift_nifty_fetch 29, job_watchdog 28, long_horizon_book 28, market_digest_closing 28, market_digest_morning 29, multibagger_review 5, multibagger_screen 27, nse_archives 9, options_snapshot 28, outcome_tracker 28, paper_portfolio_open 29, paper_portfolio_update 28, performance_tracker 29, portfolio_monitor 114, portfolio_risk 21, rag_refresh 1, rec_outcome_seeder 29, regime_detector 29, research_agent 29, target_updater 28, weekly_audit 5
 
-- orchestrator, last 30 days: 9 runs, status {'WARNING': 2, 'OK': 7}, median duration 887s
-- discovery, last 30 days: 31 runs, status {'OK': 9, 'success': 22}, median duration 695s
-- Symbols analysed by the orchestrator: 216 over 9 runs; per reason, share of symbols analysed: agent_run_failed 0.0% [0.0–1.2] (n=216); suppressed_by_judges 0.0% [0.0–1.2] (n=216); synthesis_failed 0.0% [0.0–1.2] (n=216); synthesis_fallback 0.9% [0.3–2.8] (n=216)
-- Portfolio-pipeline rows (30d) by kind and action: recommendation/AVOID 17, recommendation/HOLD 187, recommendation/SELL 12, recommendation/SUPPRESSED 10
+- orchestrator, last 30 days: 31 runs, status {'WARNING': 19, 'OK': 12}, median duration 813s
+- discovery, last 30 days: 31 runs, status {'OK': 31}, median duration 798s
+- Symbols analysed by the orchestrator: 744 over 31 runs; per reason, share of symbols analysed: agent_run_failed 0.0% [0.0–0.4] (n=744); suppressed_by_judges 1.2% [0.7–2.1] (n=744); synthesis_failed 0.0% [0.0–0.4] (n=744); synthesis_fallback 17.3% [15.2–19.7] (n=744)
+- Portfolio-pipeline rows (30d) by kind and action: HOLDING_REVIEW/HOLD 328, HOLDING_REVIEW/SELL 200, recommendation/AVOID 17, recommendation/HOLD 187, recommendation/SELL 12, recommendation/SUPPRESSED 9
 
 ## Job ledger
 
-- Coverage since 2026-11-15 (ledger started 2026-11-15): 95.7% [91.9–97.8] (n=140) of scheduled job runs left a `daily_runs` row
+- Coverage since 2026-11-29 (ledger started 2026-11-29): 99.4% [98.2–99.8] (n=324) of scheduled job runs left a `daily_runs` row
 
 | Day | Jobs due | Logged | Missing |
 |---|---|---|---|
-| 2026-11-15 | 25 | 24 | portfolio_risk |
-| 2026-11-16 | 23 | 22 | portfolio_risk |
-| 2026-11-17 | 23 | 22 | portfolio_risk |
-| 2026-11-18 | 23 | 22 | portfolio_risk |
-| 2026-11-19 | 23 | 22 | portfolio_risk |
-| 2026-11-20 | 23 | 22 | portfolio_risk |
+| 2026-11-29 | 24 | 24 | — |
+| 2026-11-30 | 23 | 21 | multibagger_screen, nse_archives |
+| 2026-12-01 | 25 | 25 | — |
+| 2026-12-02 | 23 | 23 | — |
+| 2026-12-03 | 23 | 23 | — |
+| 2026-12-04 | 23 | 23 | — |
+| 2026-12-05 | 22 | 22 | — |
+| 2026-12-06 | 24 | 24 | — |
+| 2026-12-07 | 23 | 23 | — |
+| 2026-12-08 | 23 | 23 | — |
+| 2026-12-09 | 23 | 23 | — |
+| 2026-12-10 | 23 | 23 | — |
+| 2026-12-11 | 23 | 23 | — |
+| 2026-12-12 | 22 | 22 | — |
 
 - Invariant breaches (JOB_INVARIANT alerts), last 30 days: 0
-- Exception allowlist (silent broad handlers still allowed, WP-009): 144
+- Exception allowlist (silent broad handlers still allowed, WP-009): 125
 - Schema contract (WP-007): production has every column the code writes
 - LLM tokens per run (Anthropic, from details.llm_usage):
-  - market_digest_closing: median 2,055 tokens/run over 7 runs
-  - market_digest_morning: median 2,029 tokens/run over 7 runs
-  - multibagger_review: median 8,829 tokens/run over 1 runs
-  - multibagger_screen: median 8,713 tokens/run over 7 runs
-  - research_agent: median 108,213 tokens/run over 7 runs
-  - target_updater: median 2,312 tokens/run over 7 runs
+  - market_digest_closing: median 2,256 tokens/run over 13 runs
+  - market_digest_morning: median 2,347 tokens/run over 13 runs
+  - multibagger_review: median 27,022 tokens/run over 2 runs
+  - multibagger_screen: median 8,781 tokens/run over 12 runs
+  - research_agent: median 104,699 tokens/run over 13 runs
+  - target_updater: median 3,507 tokens/run over 13 runs
 
 ## Candidate ledger
 
-- Rows: 1355 — by source {'portfolio': 144, 'discovery': 1200, 'multibagger': 11}; by stage {'PROMOTED': 165, 'SCREENED': 1164, 'DEEP': 26}
+- Rows: 6302 — by source {'portfolio': 672, 'discovery': 5600, 'multibagger': 30}; by stage {'PROMOTED': 731, 'SCREENED': 5368, 'DEEP': 203}
 - Labelled: t+30 0, t+90 0
-- Data quality (rows that reached deep analysis): FULL 100.0% [97.9–100.0] (n=128)
+- Data quality (rows that reached deep analysis): FULL 99.8% [99.3–100.0] (n=618), FALLBACK 0.2% [0.0–0.7] (n=618)
 
 **Pre-screen pass vs fail — beat Nifty at 30 days (provisional)**
 
@@ -107,13 +115,54 @@ Runs per pipeline, all time (`select pipeline, count(*) from daily_runs group by
 insufficient data: 0 rows, 0 weeks (needs ≥300 labelled rows across ≥8 distinct weeks, ADR-006)
 
 
+## Residual alpha
+
+**Resolved portfolio/discovery calls (recommendation_outcomes, alpha at 90 days)** — 177 rows, 109 after one call per symbol per 30 days.
+
+Rows without complete characteristics: no_market_cap 2.
+
+Fitted on n = 107 calls over 18 entry weeks. Mean raw alpha -0.17 pts [-2.80, +2.47] (90 %, weekly clusters). The intercept refers to beta 1, no momentum tilt, a ₹126,411 Cr market cap and ₹259.8 Cr/day turnover (the sample medians).
+
+| Term | Estimate, pts of alpha [90 % interval] |
+|---|---|
+| **Residual alpha (intercept)** | **+0.24 [-1.82, +2.29]** |
+| beta to Nifty (per 1.0 above 1) | +0.03 [-3.69, +3.74] |
+| 6-month return vs Nifty (per 10 pts) | -0.88 [-1.96, +0.20] |
+| market cap (per 10× larger) | -6.79 [-17.07, +3.50] |
+| daily turnover (per 10× larger) | +9.27 [-2.39, +20.93] |
+| sector: IT - Software | +2.65 [-3.65, +8.95] |
+
+R² = 0.076. Verdict: residual alpha is not distinguishable from zero (the 90 % interval includes 0).
+
+**Closed paper-book positions (alpha over each position's holding period)** — 224 rows, 110 after one call per symbol per 30 days.
+
+Rows without complete characteristics: no_market_cap 2.
+
+Fitted on n = 108 calls over 21 entry weeks. Mean raw alpha -0.31 pts [-2.35, +1.73] (90 %, weekly clusters). The intercept refers to beta 1, no momentum tilt, a ₹125,253 Cr market cap and ₹263.3 Cr/day turnover (the sample medians).
+
+| Term | Estimate, pts of alpha [90 % interval] |
+|---|---|
+| **Residual alpha (intercept)** | **-0.20 [-1.81, +1.42]** |
+| beta to Nifty (per 1.0 above 1) | +1.97 [-1.84, +5.79] |
+| 6-month return vs Nifty (per 10 pts) | -0.30 [-1.14, +0.53] |
+| market cap (per 10× larger) | -5.66 [-12.78, +1.46] |
+| daily turnover (per 10× larger) | +6.71 [-1.83, +15.26] |
+| sector: IT - Software | -1.41 [-9.58, +6.77] |
+
+R² = 0.040. Verdict: residual alpha is not distinguishable from zero (the 90 % interval includes 0).
+
+**Candidate ledger (alpha at 30 days, provisional)** — 0 rows, 0 after one call per symbol per 30 days.
+
+_Not fitted — insufficient data: 0 complete rows over 0 weeks (need >= 60 rows and >= 6 weeks)._
+
+_OLS of each call's alpha on characteristics known before entry. The intercept is the expected alpha for a stock with beta 1, no 6-month momentum tilt vs the Nifty, the sample's median market cap and turnover, and its average sector mix; a small-cap tilt shows as a negative market-cap slope. Alpha is in percentage points. Errors are clustered by entry week. Market cap at entry = cached screener market cap × price(entry)/price(snapshot). Source: `agents/residual_alpha.py` (WP-025)._
+
 ## Worker schedule
 
 - Daily Orchestrator
 - Performance Tracker
 - Research Agent
 - GIFT Nifty Pre-Market Signal (08:30 IST)
-- Breeze Token Refresh
 - Market Digest Morning Brief (05:30 IST)
 - Market Digest Closing Digest (16:20 IST)
 - Earnings Calendar
@@ -127,6 +176,7 @@ insufficient data: 0 rows, 0 weeks (needs ≥300 labelled rows across ≥8 disti
 - Discovery Re-check (16:45 IST)
 - Rec Outcome Seeder
 - Dynamic Target & Stoploss Updater (17:00 IST)
+- NSE archives: bulk/block deals + delivery (18:45 IST)
 - Outcome Tracker
 - Discovery Screener — Live Prices (10:30 IST)
 - Portfolio Risk
@@ -156,20 +206,20 @@ These were found and fixed in Nov 2026 sessions. Each is a *pattern* the archite
 | Module | Lines | Purpose (docstring) |
 |---|---|---|
 | `agents/backtester.py` | 694 | agents/backtester.py — Walk-Forward Historical Backtest Framework |
-| `agents/base.py` | 538 | agents/base.py — Bharat Intelligence: Data Completeness Validator |
+| `agents/base.py` | 540 | agents/base.py — Bharat Intelligence: Data Completeness Validator |
 | `agents/call_calibration.py` | 293 | agents/call_calibration.py — turn a discovery signal score into an honest, |
 | `agents/commodities.py` | 625 | agents/commodities.py — Commodities Agent |
-| `agents/contracts.py` | 297 | agents/contracts.py — what other modules read from each agent's result (WP-016, ADR-005). |
+| `agents/contracts.py` | 298 | agents/contracts.py — what other modules read from each agent's result (WP-016, ADR-005). |
 | `agents/discovery_rescorer.py` | 361 | agents/discovery_rescorer.py — daily re-check of every live discovery call. |
-| `agents/discovery_screener.py` | 2102 | agents/discovery_screener.py — Proactive Discovery Screener |
+| `agents/discovery_screener.py` | 2214 | agents/discovery_screener.py — Proactive Discovery Screener |
 | `agents/earnings_guard.py` | 116 | agents/earnings_guard.py — Pre-Earnings Risk Guard |
 | `agents/fundamental.py` | 1855 | agents/fundamental.py — Fundamental Analysis Agent |
 | `agents/governance_screener.py` | 286 | agents/governance_screener.py — Corporate Governance Red Flag Screener |
 | `agents/historical_rag.py` | 420 | agents/historical_rag.py — Historical RAG Agent |
-| `agents/institutional.py` | 992 | agents/institutional.py — Institutional Flow Analysis Agent |
+| `agents/institutional.py` | 611 | agents/institutional.py — stock-level institutional activity. |
 | `agents/long_horizon_book.py` | 306 | agents/long_horizon_book.py — paper book for the long-horizon multibagger track (P8-E). |
-| `agents/macro.py` | 810 | agents/macro.py — Macro Environment Agent |
-| `agents/market_digest.py` | 485 | agents/market_digest.py — Daily Market Digest Generator (P6-C) |
+| `agents/macro.py` | 815 | agents/macro.py — Macro Environment Agent |
+| `agents/market_digest.py` | 558 | agents/market_digest.py — Daily Market Digest Generator (P6-C) |
 | `agents/mgmt_quality.py` | 465 | agents/mgmt_quality.py — Management Quality Scoring Agent |
 | `agents/multibagger_screener.py` | 375 | agents/multibagger_screener.py — long-horizon "multibagger" screen (P8-E). |
 | `agents/options_sentiment.py` | 281 | agents/options_sentiment.py — Options Market Sentiment Agent |
@@ -177,49 +227,52 @@ These were found and fixed in Nov 2026 sessions. Each is a *pattern* the archite
 | `agents/paper_portfolio.py` | 995 | agents/paper_portfolio.py — Paper Portfolio Simulation (P5-B) |
 | `agents/portfolio_risk.py` | 493 | agents/portfolio_risk.py — Portfolio-Level Risk Framework |
 | `agents/position_sizer.py` | 272 | agents/position_sizer.py — Position Sizing Output for Recommendations |
-| `agents/rationale.py` | 457 | agents/rationale.py — Human-readable "why did this agent vote that way?" text |
+| `agents/rationale.py` | 456 | agents/rationale.py — Human-readable "why did this agent vote that way?" text |
 | `agents/rec_outcome_seeder.py` | 375 | agents/rec_outcome_seeder.py — Recommendation Outcome Seeder (P5-C) |
-| `agents/regime_detector.py` | 572 | agents/regime_detector.py — Market Regime Detection Engine |
-| `agents/sector_valuation.py` | 539 | agents/sector_valuation.py — Live Sector Valuation Regime |
-| `agents/sentiment.py` | 1131 | agents/sentiment.py — Sentiment Analysis Agent |
+| `agents/regime_detector.py` | 661 | agents/regime_detector.py — Market Regime Detection Engine |
+| `agents/residual_alpha.py` | 565 | agents/residual_alpha.py — is our alpha skill, or exposure in disguise? (WP-025, ADR-006) |
+| `agents/sector_valuation.py` | 586 | agents/sector_valuation.py — Live Sector Valuation Regime |
+| `agents/sentiment.py` | 1208 | agents/sentiment.py — Sentiment Analysis Agent |
 | `agents/shadow_model.py` | 498 | agents/shadow_model.py — shadow probability model on the candidate ledger (WP-017, ADR-006). |
 | `agents/target_updater.py` | 761 | agents/target_updater.py — Dynamic Target & Stoploss Manager (P7-A) |
 | `agents/technical.py` | 856 | agents/technical.py — Technical Analysis Agent |
 | `agents/valuation_scenarios.py` | 576 | agents/valuation_scenarios.py — Valuation Sensitivity Analysis |
-| `agents/warren_bot.py` | 1220 | agents/warren_bot.py — Business Quality Assessment Agent |
-| `scheduler/decision.py` | 406 | scheduler/decision.py — the portfolio decision is computed in code (WP-018, ADR-001). |
-| `scheduler/invariants.py` | 309 | scheduler/invariants.py — what a healthy day looks like, per job (WP-006, ADR-005). |
-| `scheduler/orchestrator.py` | 2596 | scheduler/orchestrator.py — Bharat Intelligence Daily Orchestrator |
+| `agents/warren_bot.py` | 1221 | agents/warren_bot.py — Business Quality Assessment Agent |
+| `scheduler/decision.py` | 464 | scheduler/decision.py — the portfolio decision is computed in code (WP-018, ADR-001). |
+| `scheduler/invariants.py` | 348 | scheduler/invariants.py — what a healthy day looks like, per job (WP-006, ADR-005). |
+| `scheduler/orchestrator.py` | 2552 | scheduler/orchestrator.py — Bharat Intelligence Daily Orchestrator |
 | `scheduler/performance_tracker.py` | 655 | scheduler/performance_tracker.py — Bharat Intelligence: Daily Performance Tracker |
-| `scheduler/portfolio_monitor.py` | 1287 | scheduler/portfolio_monitor.py — Bharat Intelligence Portfolio Monitor |
-| `scheduler/sector_pe_tracker.py` | 526 | scheduler/sector_pe_tracker.py — Daily Sector PE Snapshot Tracker |
-| `scheduler/synthesis_validator.py` | 910 | scheduler/synthesis_validator.py — Pre-publication Agreement-Gated Validation |
-| `governance/fact_checker.py` | 1020 | governance/fact_checker.py — Bharat Intelligence Governance: Fact Checker |
+| `scheduler/portfolio_monitor.py` | 1324 | scheduler/portfolio_monitor.py — Bharat Intelligence Portfolio Monitor |
+| `scheduler/sector_pe_tracker.py` | 566 | scheduler/sector_pe_tracker.py — Daily Sector PE Snapshot Tracker |
+| `scheduler/synthesis_validator.py` | 911 | scheduler/synthesis_validator.py — Pre-publication Agreement-Gated Validation |
+| `governance/fact_checker.py` | 1021 | governance/fact_checker.py — Bharat Intelligence Governance: Fact Checker |
 | `governance/github_manager.py` | 644 | governance/github_manager.py — Bharat Intelligence: GitHub Automation Manager |
-| `governance/hallucination_detector.py` | 1593 | governance/hallucination_detector.py — Bharat Intelligence Governance: Hallucination Detector |
+| `governance/hallucination_detector.py` | 1594 | governance/hallucination_detector.py — Bharat Intelligence Governance: Hallucination Detector |
 | `governance/performance_tracker.py` | 1165 | governance/performance_tracker.py — Bharat Intelligence: Weekly Outcome Tracker |
 | `governance/proposal_tags.py` | 80 | governance/proposal_tags.py |
-| `governance/research_agent.py` | 1978 | governance/research_agent.py -- Bharat Intelligence: Daily AI Research Scanner |
-| `data/breeze_auth.py` | 432 | data/breeze_auth.py — ICICI Breeze Connect Session Manager |
+| `governance/research_agent.py` | 1979 | governance/research_agent.py -- Bharat Intelligence: Daily AI Research Scanner |
 | `data/candidate_ledger.py` | 282 | data/candidate_ledger.py — writes to the `candidates` table (WP-013, ADR-002). |
-| `data/decision_config.py` | 130 | Decision configuration — the ONLY place agent weights are defined. |
+| `data/decision_config.py` | 153 | Decision configuration — the ONLY place agent weights are defined. |
 | `data/earnings_fetcher.py` | 309 | data/earnings_fetcher.py — Earnings Calendar Data Fetcher |
-| `data/fetchers.py` | 2415 | data/fetchers.py — Bharat Intelligence India Market Data Fetchers |
+| `data/fetchers.py` | 2479 | data/fetchers.py — Bharat Intelligence India Market Data Fetchers |
 | `data/forward_estimates.py` | 342 | data/forward_estimates.py — Forward Earnings Estimates |
-| `data/fundamentals_cache.py` | 348 | data/fundamentals_cache.py — P7-I: persistent fundamentals cache with decay |
+| `data/fundamentals_cache.py` | 361 | data/fundamentals_cache.py — P7-I: persistent fundamentals cache with decay |
 | `data/gift_nifty_fetcher.py` | 354 | data/gift_nifty_fetcher.py — P6-D-7: GIFT Nifty Pre-Market Signal Layer |
 | `data/impact_cost.py` | 213 | data/impact_cost.py — Market Impact Cost Estimator |
 | `data/insider_signal.py` | 201 | data/insider_signal.py — Promoter / Insider Signal Module |
-| `data/llm_utils.py` | 141 | data/llm_utils.py — safe extraction of text from an Anthropic response. |
+| `data/llm_utils.py` | 216 | data/llm_utils.py — safe extraction of text from an Anthropic response. |
 | `data/model_config.py` | 68 | data/model_config.py — the single source of truth for every LLM model ID. |
-| `data/options_fetcher.py` | 724 | data/options_fetcher.py — Option Chain Fetcher (Trendlyne + Breeze + NSE + Fallback) |
+| `data/nse_archives.py` | 422 | data/nse_archives.py — stock-level institutional activity from NSE's archive files. |
+| `data/nse_mcp.py` | 198 | data/nse_mcp.py — NSE's official MCP servers, called directly over HTTPS. |
+| `data/options_fetcher.py` | 396 | data/options_fetcher.py — Option Chain Fetcher (Trendlyne + NSE + Fallback) |
 | `data/proxy_session.py` | 162 | data/proxy_session.py — Outbound HTTP proxy abstraction |
 | `data/run_cache.py` | 354 | data/run_cache.py — P7-H: intra-run memoisation for expensive remote fetches |
-| `data/run_log.py` | 231 | data/run_log.py — one writer for the daily_runs table. |
-| `data/symbol_map.py` | 348 | data/symbol_map.py — NSE Symbol Resolution & Normalisation |
+| `data/run_log.py` | 270 | data/run_log.py — one writer for the daily_runs table. |
+| `data/source_health.py` | 109 | data/source_health.py — per-run call/failure counts for external data sources. |
+| `data/symbol_map.py` | 367 | data/symbol_map.py — NSE Symbol Resolution & Normalisation |
 | `data/trendlyne_analyst_fetcher.py` | 1005 | data/trendlyne_analyst_fetcher.py |
 | `data/trendlyne_fetcher.py` | 1033 | data/trendlyne_fetcher.py |
-| `data/trendlyne_fno_fetcher.py` | 539 | data/trendlyne_fno_fetcher.py |
-| `api/main.py` | 3628 | api/main.py — Bharat Intelligence FastAPI Backend |
+| `data/trendlyne_fno_fetcher.py` | 563 | data/trendlyne_fno_fetcher.py |
+| `api/main.py` | 3617 | api/main.py — Bharat Intelligence FastAPI Backend |
 
-Dashboard: `dashboard/src/App.jsx` 4728 lines (single-file SPA) + `LongHorizonPanel.jsx`. Tests: 84 files.
+Dashboard: `dashboard/src/App.jsx` 4731 lines (single-file SPA) + `LongHorizonPanel.jsx`. Tests: 96 files.
