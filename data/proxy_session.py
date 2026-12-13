@@ -66,13 +66,25 @@ _FIXIE_URL      = os.getenv("FIXIE_URL",      "").strip()
 _HTTPS_PROXY    = os.getenv("HTTPS_PROXY",    os.getenv("https_proxy", "")).strip()
 _HTTP_PROXY     = os.getenv("HTTP_PROXY",     os.getenv("http_proxy",  "")).strip()
 
+
+def _proxy_host(url: str) -> str:
+    """host:port of a proxy URL, without the user:password part."""
+    try:
+        from urllib.parse import urlsplit
+        p = urlsplit(url or "")
+        return f"{p.hostname}:{p.port}" if p.port else (p.hostname or "?")
+    except ValueError:                                 # malformed URL / port
+        return "?"
+
+
 # Log proxy mode once at startup (import time)
 if _SCRAPERAPI_KEY:
     _active_proxy = "scraperapi"
     log.info("proxy_session: using ScraperAPI rotating residential proxy")
 elif _FIXIE_URL:
     _active_proxy = "fixie"
-    log.info("proxy_session: using Fixie static proxy (%s...)", _FIXIE_URL[:30])
+    # Host only: the URL's userinfo is the proxy password and these logs reach Railway.
+    log.info("proxy_session: using Fixie static proxy (%s)", _proxy_host(_FIXIE_URL))
 elif _HTTPS_PROXY:
     _active_proxy = "env"
     log.info("proxy_session: using HTTPS_PROXY env var")
@@ -82,6 +94,7 @@ else:
         "proxy_session: no proxy configured — screener.in/Trendlyne will use "
         "direct connection (Railway IP may be blocked; set SCRAPERAPI_KEY or FIXIE_URL)"
     )
+
 
 
 def proxy_configured() -> bool:
