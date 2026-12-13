@@ -1296,3 +1296,21 @@ class TestRunDiscovery:
         )
         results = run_discovery(max_candidates=2, save_to_db=False)
         assert isinstance(results, list)
+
+
+# ── 2026-12-13: _upside_basis crashed on a non-BUY technical signal ──────────
+# ce3414e replaced fii_net5d with the stock-level inst_1q but left one branch
+# reading the old name: NameError → the whole symbol dropped from discovery.
+
+@pytest.mark.parametrize("tech,fii,dii,expect", [
+    ("HOLD", 1.2, 0.3, "raised their combined stake by 1.5 pp"),
+    ("HOLD", -0.5, 0.0, "holding above key moving averages"),
+    ("SELL", None, None, "holding above key moving averages"),
+])
+def test_upside_basis_non_buy_technical_does_not_crash(tech, fii, dii, expect):
+    from agents.discovery_screener import _upside_basis
+    ar = {"fundamental": {"signal": "BUY", "upside_pct": 30.0, "detail": {}},
+          "technical": {"signal": tech},
+          "institutional": {"fii_change_1q_pp": fii, "dii_change_1q_pp": dii},
+          "macro": {"signal": "NEUTRAL"}, "historical_rag": {"signal": "NO_DATA"}}
+    assert expect in _upside_basis("UNIVASTU.NS", ar, "STANDARD")

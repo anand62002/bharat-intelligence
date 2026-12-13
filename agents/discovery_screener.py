@@ -1060,10 +1060,10 @@ def _upside_basis(symbol: str, agent_results: dict, tier: str) -> str:
             f"Price action is constructive with a {t_signal.replace('_', ' ').title()}"
             f" technical signal, suggesting momentum is intact."
         )
-    elif fii_net5d > 0:
+    elif inst_1q > 0:
         s2 = (
-            f"FII net inflows of ₹{fii_net5d:,.0f} Cr over 5 sessions indicate"
-            f" institutional accumulation ahead of potential re-rating."
+            f"FIIs and DIIs raised their combined stake by {inst_1q:.1f} pp last quarter,"
+            f" indicating institutional accumulation ahead of a potential re-rating."
         )
     else:
         s2 = "Price is holding above key moving averages, suggesting the downside is limited."
