@@ -114,6 +114,9 @@ class OrchestratorState(TypedDict):
     start_time:           float                 # unix timestamp of pipeline start
     symbols_processed:    int
     data_quality_summary: dict                  # P7-F: {FULL,FALLBACK,ESTIMATED,UNKNOWN} counts
+    on_demand:            bool                  # POST /api/analyse — trimmed graph, no gate
+    exposure_market:      Optional[dict]        # WP-027: market_state for daily_runs.details
+    exposure_counts:      Optional[dict]        # WP-027: PASS/BLOCK counts over this run's BUYs
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1129,6 +1132,18 @@ async def synthesise_node(state: OrchestratorState) -> dict:
     recommendations: list[dict] = []
     ledger_rows: list[dict] = []     # WP-015: one candidates row per gated symbol
 
+    # WP-027 (ADR-009): exposure gate, shadow — market state once per run, one
+    # verdict per BUY, stored in metadata; changes no action, size or position.
+    # Skipped for on-demand /api/analyse runs (they save nothing).
+    gate_ctx = None
+    gate_verdicts: list[dict] = []
+    if not state.get("on_demand"):
+        try:
+            from agents import exposure_gate
+            gate_ctx = exposure_gate.build_context(prefetch=list(symbol_results))
+        except Exception as exc:
+            log.warning("exposure gate unavailable for this run: %s", exc)
+
     # WP-018: the decision is computed in code; confidence is the calibrated
     # beat-Nifty rate of the composite's band (neutral 50 % until 30 resolve).
     _code_mode = _code_decides()
@@ -1675,6 +1690,18 @@ async def synthesise_node(state: OrchestratorState) -> dict:
                 rec["suggested_position_pct"] = None
                 rec["position_label"]         = None
 
+            if gate_ctx is not None and rec.get("action") == "BUY":
+                _fd = ((agent_results.get("fundamental") or {}).get("detail") or {})
+                _gv = gate_ctx.check(symbol, sector=_fd.get("sector"),
+                                     position_pct=rec.get("suggested_position_pct"))
+                rec.setdefault("decision_meta", {"data_quality": "FULL"})["exposure_gate"] = _gv
+                gate_verdicts.append(_gv)
+                for _lr in ledger_rows:
+                    if _lr.get("symbol") == _base_sym(symbol):
+                        _lr["features"]["exposure_gate"] = _gv
+                log.info("[%s] exposure gate: %s failed=%s unknown=%s", symbol, _gv["verdict"],
+                         _gv["failed"], _gv["unknown"])
+
             recommendations.append(rec)
             log.info(
                 "[%s] → %s  confidence=%.0f%%  upside=%.1f%%  risk=%.0f  pos=%.2f%%",
@@ -1704,11 +1731,16 @@ async def synthesise_node(state: OrchestratorState) -> dict:
     _total_recs      = len(recommendations)
     _dq_counts["UNKNOWN"] += max(0, _total_attempted - _total_recs)
 
-    return {
+    out = {
         "recommendations": recommendations,
         "errors":          errors,
         "data_quality_summary": _dq_counts,  # P7-F: forwarded to log_run_node
     }
+    if gate_ctx is not None:
+        from agents.exposure_gate import gate_counts
+        out["exposure_market"] = gate_ctx.market
+        out["exposure_counts"] = gate_counts(gate_verdicts)
+    return out
 
 
 async def fact_check_node(state: OrchestratorState) -> dict:
@@ -2253,6 +2285,8 @@ async def log_run_node(state: OrchestratorState) -> dict:
             "errors": [str(e)[:200] for e in errs[:50]],
             "data_quality": {"full": n_full, "fallback": n_fallback, "estimated": n_estimated,
                              "unknown": n_unknown, "pct_degraded": pct_degraded},
+            **({"market_state": state.get("exposure_market"),
+                "exposure_gate": state.get("exposure_counts")} if state.get("exposure_market") else {}),
         },
     ):
         log.info("daily_runs row logged (status=%s, recs=%d, reasons=%s)", run_status, n_recs, reasons)
@@ -2436,6 +2470,9 @@ async def run_pipeline(
         "start_time":        time.time(),
         "symbols_processed": 0,
         "data_quality_summary": {},
+        "on_demand":         on_demand,
+        "exposure_market":   None,
+        "exposure_counts":   None,
     }
 
     # P7-H: one cache scope per pipeline run. Clearing on entry means a run

@@ -56,7 +56,7 @@ Runs per pipeline, all time (`select pipeline, count(*) from daily_runs group by
 
 - orchestrator runs: 31
 - discovery runs: 310
-- other pipelines: backtest 1, breeze_token_refresh 7, discovery_rescorer 28, earnings_calendar 29, forward_poller 28, gift_nifty_fetch 29, job_watchdog 28, long_horizon_book 28, market_digest_closing 28, market_digest_morning 29, multibagger_review 5, multibagger_screen 28, nse_archives 9, options_snapshot 28, outcome_tracker 28, paper_portfolio_open 29, paper_portfolio_update 28, performance_tracker 29, portfolio_monitor 114, portfolio_risk 21, rag_refresh 1, rec_outcome_seeder 29, regime_detector 29, research_agent 29, target_updater 28, weekly_audit 5
+- other pipelines: backtest 1, breeze_token_refresh 7, discovery_rescorer 28, earnings_calendar 29, forward_poller 28, gift_nifty_fetch 29, job_watchdog 28, long_horizon_book 28, market_digest_closing 28, market_digest_morning 29, multibagger_review 5, multibagger_screen 28, nse_archives 9, options_snapshot 28, outcome_tracker 28, paper_portfolio_open 29, paper_portfolio_update 28, performance_tracker 29, portfolio_monitor 115, portfolio_risk 21, rag_refresh 1, rec_outcome_seeder 29, regime_detector 29, research_agent 29, target_updater 28, weekly_audit 5
 
 - orchestrator, last 30 days: 31 runs, status {'WARNING': 19, 'OK': 12}, median duration 813s
 - discovery, last 30 days: 31 runs, status {'OK': 31}, median duration 798s
@@ -129,8 +129,8 @@ Fitted on n = 107 calls over 18 entry weeks. Mean raw alpha -0.17 pts [-2.80, +2
 | beta to Nifty (per 1.0 above 1) | +0.02 [-3.69, +3.74] |
 | 6-month return vs Nifty (per 10 pts) | -0.88 [-1.96, +0.20] |
 | market cap (per 10× larger) | -6.79 [-17.08, +3.50] |
-| daily turnover (per 10× larger) | +9.28 [-2.39, +20.94] |
-| sector: IT - Software | +2.65 [-3.65, +8.95] |
+| daily turnover (per 10× larger) | +9.28 [-2.38, +20.94] |
+| sector: IT - Software | +2.65 [-3.65, +8.96] |
 
 R² = 0.076. Verdict: residual alpha is not distinguishable from zero (the 90 % interval includes 0).
 
@@ -145,8 +145,8 @@ Fitted on n = 108 calls over 21 entry weeks. Mean raw alpha -0.31 pts [-2.35, +1
 | **Residual alpha (intercept)** | **-0.20 [-1.81, +1.42]** |
 | beta to Nifty (per 1.0 above 1) | +1.97 [-1.84, +5.79] |
 | 6-month return vs Nifty (per 10 pts) | -0.30 [-1.14, +0.53] |
-| market cap (per 10× larger) | -5.66 [-12.79, +1.46] |
-| daily turnover (per 10× larger) | +6.72 [-1.83, +15.26] |
+| market cap (per 10× larger) | -5.67 [-12.79, +1.46] |
+| daily turnover (per 10× larger) | +6.72 [-1.82, +15.26] |
 | sector: IT - Software | -1.41 [-9.58, +6.77] |
 
 R² = 0.040. Verdict: residual alpha is not distinguishable from zero (the 90 % interval includes 0).
@@ -172,6 +172,11 @@ _OLS of each call's alpha on characteristics known before entry. The intercept i
 | **Total** | | **177** | 177 | |
 
 _Stop = the call's stoploss, else 15 % below entry. Excursions use adjusted daily highs/lows after the call date. Source: `agents/postmortem.py` (WP-026)._
+
+## Exposure gate (shadow)
+
+- Mode: `shadow` (data/decision_config.py EXPOSURE_GATE_MODE). Shadow changes nothing.
+- No gate verdicts recorded yet (first runs after WP-027 deploys).
 
 ## Worker schedule
 
@@ -227,8 +232,9 @@ These were found and fixed in Nov 2026 sessions. Each is a *pattern* the archite
 | `agents/commodities.py` | 625 | agents/commodities.py — Commodities Agent |
 | `agents/contracts.py` | 298 | agents/contracts.py — what other modules read from each agent's result (WP-016, ADR-005). |
 | `agents/discovery_rescorer.py` | 361 | agents/discovery_rescorer.py — daily re-check of every live discovery call. |
-| `agents/discovery_screener.py` | 2214 | agents/discovery_screener.py — Proactive Discovery Screener |
+| `agents/discovery_screener.py` | 2260 | agents/discovery_screener.py — Proactive Discovery Screener |
 | `agents/earnings_guard.py` | 116 | agents/earnings_guard.py — Pre-Earnings Risk Guard |
+| `agents/exposure_gate.py` | 606 | agents/exposure_gate.py — portfolio exposure gate, shadow first (WP-027, ADR-009) |
 | `agents/fundamental.py` | 1855 | agents/fundamental.py — Fundamental Analysis Agent |
 | `agents/governance_screener.py` | 286 | agents/governance_screener.py — Corporate Governance Red Flag Screener |
 | `agents/historical_rag.py` | 420 | agents/historical_rag.py — Historical RAG Agent |
@@ -241,7 +247,7 @@ These were found and fixed in Nov 2026 sessions. Each is a *pattern* the archite
 | `agents/options_sentiment.py` | 281 | agents/options_sentiment.py — Options Market Sentiment Agent |
 | `agents/outcome_tracker.py` | 1292 | agents/outcome_tracker.py — Recommendation Outcome Tracker |
 | `agents/paper_portfolio.py` | 995 | agents/paper_portfolio.py — Paper Portfolio Simulation (P5-B) |
-| `agents/portfolio_risk.py` | 493 | agents/portfolio_risk.py — Portfolio-Level Risk Framework |
+| `agents/portfolio_risk.py` | 525 | agents/portfolio_risk.py — Portfolio-Level Risk Framework |
 | `agents/position_sizer.py` | 272 | agents/position_sizer.py — Position Sizing Output for Recommendations |
 | `agents/postmortem.py` | 386 | agents/postmortem.py — why each closed call won or lost (WP-026, ADR-006) |
 | `agents/rationale.py` | 456 | agents/rationale.py — Human-readable "why did this agent vote that way?" text |
@@ -257,7 +263,7 @@ These were found and fixed in Nov 2026 sessions. Each is a *pattern* the archite
 | `agents/warren_bot.py` | 1221 | agents/warren_bot.py — Business Quality Assessment Agent |
 | `scheduler/decision.py` | 464 | scheduler/decision.py — the portfolio decision is computed in code (WP-018, ADR-001). |
 | `scheduler/invariants.py` | 348 | scheduler/invariants.py — what a healthy day looks like, per job (WP-006, ADR-005). |
-| `scheduler/orchestrator.py` | 2552 | scheduler/orchestrator.py — Bharat Intelligence Daily Orchestrator |
+| `scheduler/orchestrator.py` | 2589 | scheduler/orchestrator.py — Bharat Intelligence Daily Orchestrator |
 | `scheduler/performance_tracker.py` | 655 | scheduler/performance_tracker.py — Bharat Intelligence: Daily Performance Tracker |
 | `scheduler/portfolio_monitor.py` | 1324 | scheduler/portfolio_monitor.py — Bharat Intelligence Portfolio Monitor |
 | `scheduler/sector_pe_tracker.py` | 566 | scheduler/sector_pe_tracker.py — Daily Sector PE Snapshot Tracker |
@@ -269,13 +275,13 @@ These were found and fixed in Nov 2026 sessions. Each is a *pattern* the archite
 | `governance/proposal_tags.py` | 80 | governance/proposal_tags.py |
 | `governance/research_agent.py` | 1979 | governance/research_agent.py -- Bharat Intelligence: Daily AI Research Scanner |
 | `data/candidate_ledger.py` | 282 | data/candidate_ledger.py — writes to the `candidates` table (WP-013, ADR-002). |
-| `data/decision_config.py` | 153 | Decision configuration — the ONLY place agent weights are defined. |
+| `data/decision_config.py` | 193 | Decision configuration — the ONLY place agent weights are defined. |
 | `data/earnings_fetcher.py` | 309 | data/earnings_fetcher.py — Earnings Calendar Data Fetcher |
 | `data/fetchers.py` | 2479 | data/fetchers.py — Bharat Intelligence India Market Data Fetchers |
 | `data/forward_estimates.py` | 342 | data/forward_estimates.py — Forward Earnings Estimates |
 | `data/fundamentals_cache.py` | 361 | data/fundamentals_cache.py — P7-I: persistent fundamentals cache with decay |
 | `data/gift_nifty_fetcher.py` | 354 | data/gift_nifty_fetcher.py — P6-D-7: GIFT Nifty Pre-Market Signal Layer |
-| `data/impact_cost.py` | 213 | data/impact_cost.py — Market Impact Cost Estimator |
+| `data/impact_cost.py` | 226 | data/impact_cost.py — Market Impact Cost Estimator |
 | `data/insider_signal.py` | 201 | data/insider_signal.py — Promoter / Insider Signal Module |
 | `data/llm_utils.py` | 216 | data/llm_utils.py — safe extraction of text from an Anthropic response. |
 | `data/model_config.py` | 68 | data/model_config.py — the single source of truth for every LLM model ID. |
@@ -292,4 +298,4 @@ These were found and fixed in Nov 2026 sessions. Each is a *pattern* the archite
 | `data/trendlyne_fno_fetcher.py` | 563 | data/trendlyne_fno_fetcher.py |
 | `api/main.py` | 3626 | api/main.py — Bharat Intelligence FastAPI Backend |
 
-Dashboard: `dashboard/src/App.jsx` 4731 lines (single-file SPA) + `LongHorizonPanel.jsx`. Tests: 97 files.
+Dashboard: `dashboard/src/App.jsx` 4731 lines (single-file SPA) + `LongHorizonPanel.jsx`. Tests: 98 files.

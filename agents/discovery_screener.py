@@ -45,6 +45,7 @@ if _ROOT not in sys.path:
 from data.fetchers import get_ohlcv, get_nse_fii_dii, get_screener_data  # noqa: E402
 from data import run_cache as _run_cache  # noqa: E402  — P7-H
 from data import candidate_ledger  # noqa: E402  — WP-013 (ADR-002)
+from data import decision_config as _decision_cfg  # noqa: E402  — WP-027 (BASE position for the gate)
 from agents.base import DataCompletenessValidator  # noqa: E402
 from agents.call_calibration import CALL_HORIZON_DAYS  # noqa: E402
 
@@ -308,6 +309,7 @@ class DiscoveryResult:
     valuation_gap_pct:   Optional[float] = None   # raw gap before _UPSIDE_CAP
     saved_rec_id:        Optional[str] = None   # Supabase recommendations.id
     sizing:              Optional[dict] = None  # WP-019: size_from_probability() result
+    exposure_gate:       Optional[dict] = None  # WP-027: pre-trade verdict (shadow — changes nothing)
     discovered_at:       str = field(
         default_factory=lambda: datetime.utcnow().isoformat()
     )
@@ -1362,6 +1364,11 @@ def _size_discovery(result: DiscoveryResult, action: str = "BUY") -> dict:
         return {}
 
 
+def _gate_meta(result: DiscoveryResult) -> dict:
+    """metadata.exposure_gate when the gate ran (WP-027); nothing otherwise."""
+    return {"exposure_gate": result.exposure_gate} if result.exposure_gate else {}
+
+
 def _save_discovery(result: DiscoveryResult) -> Optional[str]:
     """
     Save or update a discovery recommendation.
@@ -1445,6 +1452,7 @@ def _save_discovery(result: DiscoveryResult) -> Optional[str]:
                 **old_meta,
                 **_calibration_meta(result, cal),
                 **sizing_meta,     # WP-019: rationale only; the call's size is not rewritten
+                **_gate_meta(result),   # WP-027 (shadow): today's verdict
                 "call_status":      "ACTIVE",
                 "call_date":        old_meta.get("call_date") or discovery_dates[0],
                 "call_price":       old_meta.get("call_price") or old_meta.get("price"),
@@ -1526,6 +1534,7 @@ def _save_discovery(result: DiscoveryResult) -> Optional[str]:
                 "upside_horizon":    result.upside_horizon,
                 **_calibration_meta(result, cal),
                 **sizing_meta,     # WP-019
+                **_gate_meta(result),   # WP-027 (shadow)
                 "call_date":         today,
                 "call_price":        result.current_price,
                 "call_status":       "ACTIVE",
@@ -1763,6 +1772,17 @@ def run_discovery(
     # the pre-screen itself has no ranking so order = position in rotated slice)
     candidates = screened[:max_candidates]
 
+    # ── 5c. Exposure gate (WP-027, ADR-009) — shadow: recorded, changes nothing.
+    # Market state once per run; one price download covers every candidate.
+    gate_ctx = None
+    gate_verdicts: list[dict] = []
+    try:
+        from agents import exposure_gate
+        gate_ctx = exposure_gate.build_context(today, client=ledger_client,
+                                               prefetch=[s for s, _ in candidates])
+    except Exception as exc:
+        log.warning("exposure gate unavailable for this run: %s", exc)
+
     # ── 6. Full 7-agent analysis ───────────────────────────────────────────────
     discoveries: list[DiscoveryResult] = []
 
@@ -1789,6 +1809,16 @@ def run_discovery(
                                for k, v in agent_results.items()},
                 signal_score=upside_conf, data_quality=fund_data_quality, tier=None, rec_id=None,
             )
+            gate_verdict = None
+            if gate_ctx is not None:
+                gate_verdict = gate_ctx.check(
+                    symbol, sector=_sector_from_fundamental(agent_results),
+                    position_pct=_decision_cfg.BASE_POSITION_PCT,
+                )
+                gate_verdicts.append(gate_verdict)
+                deep_rows[symbol]["features"]["exposure_gate"] = gate_verdict
+                log.info("  exposure gate %s: %s failed=%s unknown=%s", symbol, gate_verdict["verdict"],
+                         gate_verdict["failed"], gate_verdict["unknown"])
 
             # CRITICAL data quality gate: only promote to CRITICAL when we have
             # real data (not estimated/proxy FCF yield). High upside from
@@ -1904,6 +1934,7 @@ def run_discovery(
                 peg_ratio_fwd     = fwd_peg,
                 eps_growth_pct    = fwd_eps_gr,
                 valuation_gap_pct = round(valuation_gap, 2),
+                exposure_gate     = gate_verdict,
             )
 
             # ── CRITICAL discovery: light hallucination check (P6-D κ≥0.35) ──────
@@ -1978,6 +2009,12 @@ def run_discovery(
 
             # ── Size (WP-019) — before persisting, so dry runs show it too ────
             dr.sizing = _size_discovery(dr)
+            # The verdict assumed a BASE position; re-check if sizing chose another.
+            _pos = (dr.sizing or {}).get("suggested_position_pct")
+            if gate_ctx is not None and _pos is not None and _pos != _decision_cfg.BASE_POSITION_PCT:
+                dr.exposure_gate = gate_ctx.check(symbol, sector=sector, position_pct=_pos,
+                                                  liquidity_tier=liq_tier)
+                deep_rows[symbol]["features"]["exposure_gate"] = dr.exposure_gate
 
             # ── Persist ───────────────────────────────────────────────────────
             deep_rows[symbol]["tier"] = tier
@@ -2054,12 +2091,21 @@ def run_discovery(
         passed_symbols     = passed_syms,
         discovery_symbols  = discovery_syms,
         run_date           = today,
-        details            = {"candidates_written": ledger_rows_written},
+        details            = {"candidates_written": ledger_rows_written,
+                              **_gate_run_details(gate_ctx, gate_verdicts)},
     )
 
     out = DiscoveryList(discoveries)
     out.ledger_rows = ledger_rows_written
     return out
+
+
+def _gate_run_details(gate_ctx, verdicts: list[dict]) -> dict:
+    """daily_runs.details for the exposure gate (WP-027): market state + verdict counts."""
+    if gate_ctx is None:
+        return {}
+    from agents.exposure_gate import gate_counts
+    return {"market_state": gate_ctx.market, "exposure_gate": gate_counts(verdicts)}
 
 
 def _log_daily_run(

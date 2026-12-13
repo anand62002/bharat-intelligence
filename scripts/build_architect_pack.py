@@ -436,6 +436,12 @@ def section_postmortem(client) -> str:
     return postmortem.report(client)
 
 
+def section_exposure_gate(client) -> str:
+    """WP-027 (ADR-009): exposure gate verdicts in shadow mode and the pre-registered test."""
+    from agents import exposure_gate
+    return exposure_gate.evidence(client)
+
+
 def section_open_findings(client) -> str:
     """Live checks the reviewer must not miss (computed each time, not historical prose)."""
     since = (date.today() - timedelta(days=7)).isoformat()
@@ -480,6 +486,7 @@ def main() -> None:
         ("Candidate ledger", lambda: section_candidate_ledger(client)),
         ("Residual alpha", lambda: section_residual_alpha(client)),
         ("Post-mortem", lambda: section_postmortem(client)),
+        ("Exposure gate (shadow)", lambda: section_exposure_gate(client)),
         ("Worker schedule", section_schedule),
         ("Recent defect patterns", section_known_gaps),
         ("Code map", section_code),

@@ -137,6 +137,14 @@ Stock analysis/
 │   ├── residual_alpha.py       # WP-025: OLS of 90d alpha on entry beta/momentum/size/liquidity/sector,
 │   │                           #   week-clustered SEs → is our alpha skill or exposure? (evidence pack +
 │   │                           #   scripts/residual_alpha_report.py). 13 Dec: raw −0.2, residual +0.2 pts — no edge
+│   ├── exposure_gate.py        # WP-027 (ADR-009), SHADOW: market_state once per run (ceiling 100 −20/regime
+│   │                           #   step −10/distribution day >4, floor 20; drawdown TRADING_ALLOWED/COOLDOWN 8%/
+│   │                           #   HALTED 15% = worse of paper book & real holdings) + per-BUY pretrade PASS|BLOCK
+│   │                           #   (earnings 7d, liquidity LOW/ILLIQUID, sector >30%, ≥2 holdings corr >0.75,
+│   │                           #   position >10%; UNKNOWN reported). Stored on metadata.exposure_gate, ledger
+│   │                           #   features, daily_runs.details.market_state. Changes NOTHING until
+│   │                           #   EXPOSURE_GATE_MODE='enforce' (data/decision_config.py) — needs ADR-009 evidence.
+│   │                           #   Unit tests run it 'off' (tests/conftest.py); tests of the gate opt in.
 │   ├── postmortem.py           # WP-026: why each resolved 90d call won/lost, deterministic, computed on read:
 │   │                           #   MARKET_DRAG > STOPPED_THEN_RECOVERED > THESIS_BROKE > TIMING > WORKED > NO_EDGE
 │   │                           #   (NO_DATA without a path). Evidence pack table + `postmortem` on

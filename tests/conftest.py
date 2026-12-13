@@ -147,3 +147,11 @@ def _no_live_nse_mcp(request, monkeypatch):
     monkeypatch.setattr(nse_archives, "fetch_text", _archives_offline)
     monkeypatch.setattr(nse_archives, "_eod_cache", {})
     yield
+
+
+@pytest.fixture(autouse=True)
+def _exposure_gate_off(monkeypatch):
+    """WP-027: the exposure gate downloads a year of prices and reads Supabase once
+    per pipeline run. Off by default in unit tests so discovery/orchestrator tests
+    stay offline; tests of the gate set the mode themselves."""
+    monkeypatch.setattr("data.decision_config.EXPOSURE_GATE_MODE", "off")

@@ -97,6 +97,8 @@
 
 **- ✅ 2026-12-13 WP-025 residual alpha (merged, #239): no edge, and no factor exposure posing as one. WP-026 post-mortem labels (PR #240): 177 resolved calls — WORKED 66, NO_EDGE 76, MARKET_DRAG 16, TIMING 15, STOPPED_THEN_RECOVERED 3, THESIS_BROKE 1. CI workflows fixed (PR-comment 403; deploy/rollback YAML invalid since creation).
 
+- 🔄 2026-12-13 WP-027 exposure gate in SHADOW mode (PR open): market state + per-BUY PASS/BLOCK recorded, nothing enforced; promotion only via ADR-009's pre-registered test (≥300 labelled rows, ≥8 weeks). Also fixed: portfolio-risk snapshots unsaved since 18 Sep, impact-cost model ~25× too high, discovery calls dropped by a NameError since 30 Nov.
+
 Progress is no longer counted here.** "78 / 90 items (87%)" counted features shipped, not outcomes achieved (Fable review, REVIEW.md §4). Since 2026-11-12 the plan is `docs/architecture/workplan.yaml` and progress is `docs/architecture/STATUS.md`; outcomes are measured in the evidence pack (`scripts/build_architect_pack.py`). This file is kept as history.
 
 > **Next up — fundamentals caching, in this order:** P7-H (intra-run memoisation) then P7-I (persistent cache with decay).

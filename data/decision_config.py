@@ -151,3 +151,43 @@ SIZING_UNLOCK_MIN_N: int = 30
 SIZING_Z: float = 1.6449                  # two-sided 90 %
 BASE_POSITION_PCT: float = 2.5            # % of portfolio (what every paper position has been)
 CONVICTION_POSITION_PCT: float = 5.0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Exposure gate (WP-027, ADR-009): portfolio-level checks between "the signal
+# says buy" and "size it". Thresholds pre-registered in ADR-009 — change only by
+# a PR that cites candidate-ledger evidence, never to fit a result.
+# ─────────────────────────────────────────────────────────────────────────────
+# "off"     — not computed at all
+# "shadow"  — computed and stored (recommendations.metadata.exposure_gate, candidate
+#             ledger features, daily_runs.details.market_state); changes nothing
+# "enforce" — BLOCK → no paper position, COOLDOWN → BASE only, HALTED → no new
+#             positions. Not implemented yet: needs the ADR-009 evidence first.
+EXPOSURE_GATE_MODE: str = "shadow"
+
+# Exposure ceiling (% of capital that may be deployed)
+EXPOSURE_CEILING_BASE_PCT: float = 100.0
+EXPOSURE_CEILING_FLOOR_PCT: float = 20.0
+EXPOSURE_REGIME_STEP_PCT: float = 20.0     # per regime step below neutral
+EXPOSURE_REGIME_STEPS: dict[str, int] = {  # regime_detector regimes; SIDEWAYS is neutral
+    "BULL": 0, "SIDEWAYS": 0, "HIGH_VOLATILITY": 1, "BEAR": 2,
+}
+DISTRIBUTION_WINDOW_SESSIONS: int = 25
+DISTRIBUTION_MIN_SESSIONS: int = 20        # fewer usable sessions → count unknown
+DISTRIBUTION_DROP_PCT: float = 0.2         # Nifty down ≥ 0.2 % ...
+DISTRIBUTION_FREE_DAYS: int = 4            # ... on higher market turnover; above 4 days
+DISTRIBUTION_STEP_PCT: float = 10.0        # ... each costs 10 points of ceiling
+
+# Drawdown state (worse of the paper book and the real holdings, peak to now)
+DRAWDOWN_COOLDOWN_PCT: float = 8.0
+DRAWDOWN_HALT_PCT: float = 15.0
+DRAWDOWN_LOOKBACK_DAYS: int = 365
+
+# Pre-trade checks (any FAIL → BLOCK; UNKNOWN is reported, never passed silently)
+GATE_EARNINGS_DAYS: int = 7
+GATE_ILLIQUID_TIERS: tuple[str, ...] = ("LOW", "ILLIQUID")
+GATE_MAX_SECTOR_PCT: float = 30.0          # sector weight after the trade
+GATE_CORR_THRESHOLD: float = 0.75
+GATE_CORR_MIN_HOLDINGS: int = 2            # ≥ 2 holdings above the threshold → FAIL
+GATE_CORR_SESSIONS: int = 60
+GATE_MAX_POSITION_PCT: float = 10.0        # single position after the trade

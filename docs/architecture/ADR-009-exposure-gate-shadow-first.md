@@ -1,6 +1,6 @@
 # ADR-009 — A portfolio exposure gate, shadow first
 
-**Status:** Proposed · 2026-12-13
+**Status:** Accepted — shadow mode implemented in WP-027 · 2026-12-13
 
 ## Context
 
