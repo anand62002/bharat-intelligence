@@ -29,7 +29,7 @@ Schedule (all times IST / Asia/Kolkata)
   08:00 (Sunday)  Multibagger review — re-check durability of every active long-horizon pick
   18:30  Outcome tracker      — resolve t+90/180/365 milestones + sentiment validation (P5-D/P6-D-8)
   07:45 (Sunday)  Weekly health audit — kappa, alpha_live, Trendlyne, discovery, RAG freshness
-  19:45  Alert resolver       — resolve stale portfolio_alerts (dry run until ALERT_RESOLVER_APPLY)
+  19:45  Alert resolver       — resolve stale portfolio_alerts (writes; ALERT_RESOLVER_APPLY=True)
 
 Usage
 -----

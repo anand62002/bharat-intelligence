@@ -230,7 +230,7 @@ Stock analysis/
 │   │                           #   ESCALATED (PROXIMITY → newer HIT) > CONDITION_CLEARED (monitor alert
 │   │                           #   not re-fired in window+72 h; only if portfolio_monitor ran OK in 2 days)
 │   │                           #   > EXPIRED (one-off events: INFO 14 d, else 30 d). Writes only `resolved`.
-│   │                           #   DRY RUN until data/decision_config.py ALERT_RESOLVER_APPLY=True (owner).
+│   │                           #   Writes since 2026-12-16 (ALERT_RESOLVER_APPLY=True, owner-approved; False = dry run).
 │   │                           #   CLI: python -m scheduler.alert_resolver [--apply]
 │   ├── sector_pe_tracker.py    # Daily sector_pe_snapshots writes
 │   ├── synthesis_validator.py  # P1-C: 3-judge (GPT gpt-6-luna + Claude Sonnet + Claude Opus) GATE SCORE =
@@ -267,7 +267,7 @@ Stock analysis/
 │   #    18:30 — outcome tracker (t+90/180/365 resolution + sentiment validation)
 #    18:45 (Mon–Fri) — NSE archives: bulk/block deals + delivery % (data/nse_archives.py)
 #    19:15 (Mon–Fri) — results notes for holdings that just reported (agents/results_note.py, WP-029)
-#    19:45 — alert resolver (scheduler/alert_resolver.py; dry run until ALERT_RESOLVER_APPLY)
+#    19:45 — alert resolver (scheduler/alert_resolver.py; writes — ALERT_RESOLVER_APPLY=True)
 │   #    07:45 (Sunday) — weekly health audit (scripts/weekly_audit.py)
 │   #    07:45 (1st of month) — historical backtest (agents/backtester.py)
 │

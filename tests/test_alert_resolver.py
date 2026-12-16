@@ -253,9 +253,9 @@ def test_run_default_mode_follows_config_switch(monkeypatch):
     assert ar.run(db, now=NOW)["mode"] == "dry_run" and db.updates == []
 
 
-def test_shipped_config_is_dry_run():
+def test_shipped_config_applies():
     from data.decision_config import ALERT_RESOLVER_APPLY
-    assert ALERT_RESOLVER_APPLY is False     # owner flips it after approving the counts
+    assert ALERT_RESOLVER_APPLY is True      # owner approved writing on 2026-12-16
 
 
 def test_run_apply_resolves_planned_rows_only(monkeypatch):

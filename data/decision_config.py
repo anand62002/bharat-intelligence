@@ -196,6 +196,6 @@ GATE_MAX_POSITION_PCT: float = 10.0        # single position after the trade
 # Alert resolution (scheduler/alert_resolver.py, daily 19:45 IST). Nothing used to
 # set portfolio_alerts.resolved: 9,850 unresolved rows by Dec 2026. False = the job
 # only logs what it would resolve (daily_runs.details.output); True = it writes.
-# Flip only with the owner's approval — the first run resolves most of the backlog.
+# Owner approved writing on 2026-12-16 (dry run: 9,806 of 9,850 to resolve).
 # ─────────────────────────────────────────────────────────────────────────────
-ALERT_RESOLVER_APPLY: bool = False
+ALERT_RESOLVER_APPLY: bool = True
