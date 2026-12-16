@@ -883,7 +883,26 @@ executed as work packages. **Progress lives in `docs/architecture/STATUS.md`; th
   Needs `DASHBOARD_API_KEY` in `.env` (and optionally `BI_API_URL`; default the Railway URL).
   `/api/performance/outcomes?resolved_only=true` and newest-first `/api/portfolio/alerts` were added for them.
 - **Evidence pack:** `python scripts/build_architect_pack.py` → `docs/architect_pack/CURRENT_STATE.md`
+  (`--out PATH` writes elsewhere — the agent team uses `ops/pack/`)
   (runs by pipeline, job-ledger coverage, candidate ledger, every rate with n + 90 % interval).
+
+## Agent team (2026-12-17)
+
+Six Claude Code subagents run and improve the app; the owner approves and merges. Plan:
+`docs/agent_team/PLAN.md`; rules every agent follows: `docs/agent_team/CHARTER.md`.
+- **Roles** (`.claude/agents/`): `ops` (daily health → incidents), `quant` (weekly memo + testable
+  hypotheses), `pm` (triage + WP specs in workplan.yaml format), `ceo` (picks ≤3 WPs/week, owner brief),
+  `engineer` (one approved WP → branch → PR, /execute-wp contract), `qa` (no edit tools; QA-PASS/FAIL on the PR).
+- **Playbooks** (`.claude/commands/`): `/ops-daily`, `/board-weekly`, `/build-next [WP]`, `/qa-review N`,
+  `/ops-request "idea"`. Each checks the kill switch first.
+- **State:** private repo `anand62002/bharat-intelligence-ops` (issues: inbox, incidents, memos, briefs, WP specs;
+  #1 control — label `agents:paused` stops every run; #2 ops log). The code repo is PUBLIC: holdings/P&L never go there.
+  Local scratch `ops/` is git-ignored (`ops/PAUSE` is a second kill switch).
+- **Owner gates:** approve a WP with label `status:approved`; merge PRs; migrations, env vars, spend.
+- `skill_api.py health` (read-only, `/api/system/health`) added for Ops. **The default API URL in
+  `skill_api.py` returns Railway's 404 "Application not found" (checked 2026-12-17) and `.env` has no
+  `DASHBOARD_API_KEY`** — set `BI_API_URL` and `DASHBOARD_API_KEY` in `.env` before the skills or Ops'
+  API checks can work.
 
 ## git history (recent)
 

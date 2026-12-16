@@ -1038,6 +1038,7 @@ Upstox:    Free but needs daily token refresh job + our own PCR/max pain computa
 | **P9-D** | Specialist sub-agents — 10 analysis agents rewritten as Agent SDK tools | Code | None | XL | ⬜ TODO |
 | **P9-E** | Migration + parallel-run validation — v1 vs v2 signal comparison | Code | None | L | ⬜ TODO |
 | **OPS-3** | Alert resolution — `scheduler/alert_resolver.py` daily 19:45 IST resolves stale `portfolio_alerts` (closed holding / superseded / escalated / condition cleared / event TTL). 9,850 open rows; dry run would resolve 9,806 | Code | None | S | ✅ 2026-12-16, `ALERT_RESOLVER_APPLY=True` (owner-approved) |
+| **OPS-4** | Agent team — six subagents (ops, quant, pm, ceo, engineer, qa) + playbooks + private ops repo; owner approves WPs and merges (`docs/agent_team/PLAN.md`) | Ops | None | M | 🔄 Phase 0 built 2026-12-17; phase 1 dry runs next |
 | **OPS-2** | Weekly interface + DB audit — run checklist every Sunday 09:00 IST (routes vs dashboard, column names vs code writes, worker imports vs exports, yfinance/Supabase API patterns). Last run 2026-11-10: 1 gap (research metadata + tag/type placeholders not transformed) — fixed same day; dashboard Jest smoke tests added | Ops | None | XS | 🔄 Recurring |
 | **Always** | CLAUDE.md + EXECUTION_PLAN.md update | Doc | None | XS | 🔄 Recurring |
 

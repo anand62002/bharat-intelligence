@@ -25,3 +25,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Agent team local scratch (pack output, drafts, PAUSE kill switch)
+/ops/
