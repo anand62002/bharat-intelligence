@@ -2955,7 +2955,7 @@ async def get_performance_outcomes(
         )
         # The newest 200 rows are mostly still open, so without this filter a
         # post-mortem over resolved calls saw none of them.
-        if resolved_only:
+        if resolved_only is True:          # a direct Python call gets the Query() default object
             q = q.not_.is_("alpha_t90", "null")
         rows = q.order("rec_date", desc=True).limit(200).execute().data or []
 
