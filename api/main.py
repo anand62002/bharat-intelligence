@@ -2792,6 +2792,71 @@ async def get_market_regime(
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@app.get("/api/exposure", tags=["market"])
+async def get_exposure(
+    symbol:       Optional[str]   = Query(None, description="Run the pre-trade check for this symbol"),
+    position_pct: Optional[float] = Query(None, description="Position size after the trade, % of book"),
+    _:            None = Depends(require_api_key),
+):
+    """
+    WP-031: the exposure gate (WP-027, ADR-009) for the Claude Code project skills.
+    Read-only — writes nothing, places nothing.
+
+    Without `symbol`: the market state the 06:00 pipeline stored on its latest
+    daily_runs row (ceiling, drawdown state, distribution days, exposure).
+    With `symbol`: also builds the gate live and runs the five pre-trade checks
+    (earnings, liquidity, sector, correlation, position) → PASS | BLOCK. Takes
+    ~10–30 s (a year of holdings prices). `position_pct` defaults to BASE size.
+    """
+    from agents import exposure_gate as eg
+    db = _db()
+    stored, stored_date = None, None
+    try:
+        rows = (db.table("daily_runs").select("run_date,details").eq("pipeline", "orchestrator")
+                .order("run_date", desc=True).limit(10).execute().data or [])
+        for r in rows:
+            ms = (r.get("details") or {}).get("market_state")
+            if ms:
+                stored, stored_date = ms, r.get("run_date")
+                break
+    except Exception as exc:
+        log.warning("exposure: stored market_state unreadable: %s", exc)
+
+    out: dict[str, Any] = {"mode": eg.mode(), "market_state": stored, "market_state_run_date": stored_date}
+    if not symbol:
+        return _sanitise_floats(out)
+
+    yf_symbol = _resolve_yf_symbol(symbol.strip().upper())
+    out["symbol"], out["yf_symbol"] = symbol.strip().upper(), yf_symbol
+    if not eg.enabled():
+        out["pretrade"] = None
+        out["detail"] = "exposure gate is off (data/decision_config.py EXPOSURE_GATE_MODE)"
+        return _sanitise_floats(out)
+
+    pct = position_pct
+    if pct is None:
+        from data.decision_config import BASE_POSITION_PCT
+        pct = BASE_POSITION_PCT
+
+    def _run() -> tuple[dict, dict, Optional[str]]:
+        from agents.residual_alpha import load_fundamentals
+        ctx = eg.build_context(client=db, prefetch=[yf_symbol])
+        sector = None
+        try:
+            sector = (load_fundamentals(db, [yf_symbol]).get(yf_symbol) or {}).get("sector")
+        except Exception as exc:
+            log.warning("exposure: sector for %s unavailable: %s", yf_symbol, exc)
+        return ctx.market, ctx.check(yf_symbol, sector=sector, position_pct=pct), sector
+
+    try:
+        market, pretrade, sector = await asyncio.to_thread(_run)
+    except Exception as exc:
+        log.error("exposure: gate for %s failed: %s", yf_symbol, exc, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"exposure gate failed: {exc}")
+    out.update({"market_state_live": market, "pretrade": pretrade, "sector": sector})
+    return _sanitise_floats(out)
+
+
 # ── 9. Warren Bot — on-demand Buffett quality analysis ────────────────────────
 
 async def _get_warren_bot_cached(symbol: str, force_refresh: bool) -> dict:
@@ -2868,8 +2933,9 @@ async def _get_warren_bot_cached(symbol: str, force_refresh: bool) -> dict:
 
 @app.get("/api/performance/outcomes", tags=["performance"])
 async def get_performance_outcomes(
-    days: int = Query(90, description="Look-back window in days"),
-    _:    None = Depends(require_api_key),
+    days:          int  = Query(90, description="Look-back window in days"),
+    resolved_only: bool = Query(False, description="Only calls resolved at 90 days (WP-031 trade-postmortem)"),
+    _:             None = Depends(require_api_key),
 ):
     """
     Last `days` days of resolved outcome records, grouped by action.
@@ -2881,16 +2947,17 @@ async def get_performance_outcomes(
 
     try:
         cutoff = str(date.today() - timedelta(days=days))
-        rows = (
+        q = (
             _supabase
             .table("recommendation_outcomes")
             .select("id,rec_id,symbol,action,entry_price,rec_date,outcome_t90,alpha_t90,outcome_t180,alpha_t180,outcome_t365,alpha_t365,last_updated")
             .gte("rec_date", cutoff)
-            .order("rec_date", desc=True)
-            .limit(200)
-            .execute()
-            .data or []
         )
+        # The newest 200 rows are mostly still open, so without this filter a
+        # post-mortem over resolved calls saw none of them.
+        if resolved_only:
+            q = q.not_.is_("alpha_t90", "null")
+        rows = q.order("rec_date", desc=True).limit(200).execute().data or []
 
         # WP-026: why each resolved call won or lost. Never blocks: a stale cache
         # starts one background refresh and this response carries what it has.

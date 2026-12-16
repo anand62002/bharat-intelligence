@@ -101,6 +101,7 @@
 - ✅ 2026-12-13 WP-028 testable thesis claims (merged): 2–4 rule-built claims saved at entry (BUY + new discovery calls); holdings reviewed against them (BROKEN ≥ half fail, WEAKENED one); WP-021 rule kept as the fallback.
 - ✅ 2026-12-13 WP-029 results note (merged): when a holding reports, a ≤150-word note on YoY/QoQ/margin and its thesis claims, numbers computed in code, Haiku wording rejected if it cites any other number. Also fixed: Fixie proxy password was being written to the logs.
 - ✅ 2026-12-13 WP-030 discovery Filters 8 (relative strength, top fifth over 6 months) and 9 (post-results drift) (merged); raw values in every candidate-ledger row so ADR-002's walk-forward can judge them.
+- 🔄 2026-12-16 WP-031 project skills for Claude Code (portfolio-review, pre-trade-check, trade-postmortem, market-brief) over a read-only `scripts/skill_api.py`; new `GET /api/exposure`; fixed `/api/portfolio/alerts` returning an arbitrary 1,000 of 9,850 unresolved alerts (PR open).
 
 Progress is no longer counted here.** "78 / 90 items (87%)" counted features shipped, not outcomes achieved (Fable review, REVIEW.md §4). Since 2026-11-12 the plan is `docs/architecture/workplan.yaml` and progress is `docs/architecture/STATUS.md`; outcomes are measured in the evidence pack (`scripts/build_architect_pack.py`). This file is kept as history.
 

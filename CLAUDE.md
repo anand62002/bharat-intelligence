@@ -483,6 +483,7 @@ Base URL (Railway): `https://bharat-intelligence-two-production.up.railway.app` 
 | GET | `/api/market/pulse` | Live yfinance prices (NIFTY, SENSEX, GOLD, CRUDE, VIX, FII) — 60s cache |
 | GET | `/api/market/digest` | P6-C: today's market digests — `?digest_type=MORNING\|CLOSING&digest_date=YYYY-MM-DD` — returns `{digests, date, count}` with camelCase keys | Before 2026-11-15 any call *with* a parameter returned HTTP 500 (`Optional` used in the signature but never imported).
 | GET | `/api/market/regime` | Latest `market_regime` row(s) — `?days=N` |
+| GET | `/api/exposure` | WP-031: exposure-gate market state from the latest orchestrator `daily_runs` row; `?symbol=X[&position_pct=N]` also builds the gate live (~15 s) and returns the PASS/BLOCK pre-trade check. Read-only. Used by the project skills. |
 | GET | `/api/earnings/upcoming` | Upcoming earnings dates for portfolio + recently-screened symbols |
 | GET | `/api/news/{symbol}` | Google News RSS headlines for a symbol/topic (DB-7 live news panel) |
 | GET | `/api/performance/outcomes` | Resolved `recommendation_outcomes` rows — `?days=180` |
@@ -866,6 +867,11 @@ executed as work packages. **Progress lives in `docs/architecture/STATUS.md`; th
   no third-party skill is installed. Residual-alpha regression, post-mortem labels, an exposure gate in shadow mode
   (ADR-009: ceiling + drawdown state + PASS/BLOCK pre-trade check, `EXPOSURE_GATE_MODE`), testable thesis claims at
   entry, results notes, discovery Filters 8 (relative strength) / 9 (post-results drift), project skills in `.claude/skills/`.
+- **Project skills (WP-031):** `.claude/skills/{portfolio-review,pre-trade-check,trade-postmortem,market-brief}` may
+  only run `python scripts/skill_api.py <portfolio|alerts|gate SYM|analyse SYM|postmortem|digest|regime>` (read-only
+  CLI over the API: GETs + the dry-run POST /api/analyse; compact JSON) and Read — figures come only from its output.
+  Needs `DASHBOARD_API_KEY` in `.env` (and optionally `BI_API_URL`; default the Railway URL).
+  `/api/performance/outcomes?resolved_only=true` and newest-first `/api/portfolio/alerts` were added for them.
 - **Evidence pack:** `python scripts/build_architect_pack.py` → `docs/architect_pack/CURRENT_STATE.md`
   (runs by pipeline, job-ledger coverage, candidate ledger, every rate with n + 90 % interval).
 
