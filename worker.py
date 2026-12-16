@@ -29,6 +29,7 @@ Schedule (all times IST / Asia/Kolkata)
   08:00 (Sunday)  Multibagger review — re-check durability of every active long-horizon pick
   18:30  Outcome tracker      — resolve t+90/180/365 milestones + sentiment validation (P5-D/P6-D-8)
   07:45 (Sunday)  Weekly health audit — kappa, alpha_live, Trendlyne, discovery, RAG freshness
+  19:45  Alert resolver       — resolve stale portfolio_alerts (dry run until ALERT_RESOLVER_APPLY)
 
 Usage
 -----
@@ -760,6 +761,20 @@ def job_backtest() -> dict:
     return {"count": result.get("symbols_processed", 0), **result}
 
 
+@tracked_job("alert_resolver")
+def job_alert_resolver() -> dict:
+    """
+    19:45 IST daily — resolve portfolio_alerts that no longer describe anything live
+    (holding closed, superseded by a newer alert of the same key, condition no longer
+    re-firing, one-off events past their TTL). Dry run until
+    data/decision_config.py ALERT_RESOLVER_APPLY is True (scheduler/alert_resolver.py).
+    """
+    log.info("-" * 50)
+    log.info("  JOB START: Alert resolver (19:45 IST)")
+    from scheduler.alert_resolver import run
+    return run(_service_client())
+
+
 @tracked_job("job_watchdog")
 def job_watchdog() -> dict:
     """
@@ -1127,6 +1142,17 @@ def build_scheduler():
         CronTrigger(hour=19, minute=0, timezone=IST),
         id="job_watchdog",
         name="Job Invariant Watchdog (19:00 IST)",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+
+    # ── Alert resolver — after the watchdog (19:00) and results notes (19:15) ──
+    scheduler.add_job(
+        job_alert_resolver,
+        CronTrigger(hour=19, minute=45, timezone=IST),
+        id="alert_resolver",
+        name="Alert Resolver (19:45 IST)",
         max_instances=1,
         coalesce=True,
         misfire_grace_time=3600,

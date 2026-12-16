@@ -191,3 +191,11 @@ GATE_CORR_THRESHOLD: float = 0.75
 GATE_CORR_MIN_HOLDINGS: int = 2            # ≥ 2 holdings above the threshold → FAIL
 GATE_CORR_SESSIONS: int = 60
 GATE_MAX_POSITION_PCT: float = 10.0        # single position after the trade
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Alert resolution (scheduler/alert_resolver.py, daily 19:45 IST). Nothing used to
+# set portfolio_alerts.resolved: 9,850 unresolved rows by Dec 2026. False = the job
+# only logs what it would resolve (daily_runs.details.output); True = it writes.
+# Flip only with the owner's approval — the first run resolves most of the backlog.
+# ─────────────────────────────────────────────────────────────────────────────
+ALERT_RESOLVER_APPLY: bool = False
