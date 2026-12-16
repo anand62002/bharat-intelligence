@@ -352,3 +352,16 @@ def test_exposure_writes_nothing():
         _call()
     t = db.table.return_value
     t.insert.assert_not_called(), t.update.assert_not_called(), t.upsert.assert_not_called()
+
+
+def test_health_problems_first_ok_by_name():
+    get = _getter({"/api/system/health": {
+        "checks": [{"name": "Supabase", "severity": "ok", "status": "ok", "detail": "fine", "action": None},
+                   {"name": "Trendlyne", "severity": "warning", "detail": "cookie old", "action": "refresh"},
+                   {"name": "Job invariants", "severity": "error", "detail": "x missed", "action": "check"},
+                   {"name": "Breeze", "severity": "info", "detail": "removed", "action": "none"}],
+        "errors": 1, "warnings": 1, "ok": 1, "job_breaches": [{"job": "x"}], "checked_at": "2026-12-17T14:30:00Z"}})
+    h = sa.cmd_health(SimpleNamespace(), get=get)
+    assert [p["name"] for p in h["problems"]] == ["Job invariants", "Trendlyne"]
+    assert h["ok_checks"] == ["Supabase"] and h["info"][0]["name"] == "Breeze"
+    assert h["errors"] == 1 and h["job_breaches"] == [{"job": "x"}]

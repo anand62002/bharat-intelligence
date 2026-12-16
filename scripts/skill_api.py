@@ -25,6 +25,7 @@ Usage
   python scripts/skill_api.py postmortem [--days 365]   WP-026 labels for resolved calls
   python scripts/skill_api.py digest [--date YYYY-MM-DD]   morning/closing digest
   python scripts/skill_api.py regime [--days 10]   regime, breadth, distribution days, ceiling
+  python scripts/skill_api.py health               system health checks: problems first, then ok names (agent team: Ops)
 
 Output: compact JSON on stdout. On failure: {"error": ...} and exit code 1.
 """
@@ -284,6 +285,25 @@ def shape_regime(resp: dict, exposure: Optional[dict] = None) -> dict:
     }
 
 
+_HEALTH_ORDER = {"error": 0, "warning": 1, "info": 2, "ok": 3}
+
+
+def shape_health(resp: dict) -> dict:
+    """/api/system/health → counts, every non-ok check in full (errors first), ok checks by name."""
+    checks = resp.get("checks") or []
+    problems = [{k: c.get(k) for k in ("name", "severity", "detail", "action")}
+                for c in checks if (c.get("severity") or "") not in ("ok", "info")]
+    problems.sort(key=lambda c: _HEALTH_ORDER.get(c["severity"] or "", 9))
+    return {
+        "checked_at": resp.get("checked_at"),
+        "errors": resp.get("errors"), "warnings": resp.get("warnings"), "ok": resp.get("ok"),
+        "job_breaches": resp.get("job_breaches"),
+        "problems": problems,
+        "info": [{"name": c.get("name"), "detail": c.get("detail")} for c in checks if c.get("severity") == "info"],
+        "ok_checks": [c.get("name") for c in checks if c.get("severity") == "ok"],
+    }
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Subcommands
 # ─────────────────────────────────────────────────────────────────────────────
@@ -317,6 +337,10 @@ def cmd_regime(args, get: Getter = _get) -> dict:
     return shape_regime(get("/api/market/regime", days=args.days), get("/api/exposure"))
 
 
+def cmd_health(args, get: Getter = _get) -> dict:
+    return shape_health(get("/api/system/health"))
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Read-only CLI over the Bharat Intelligence API (WP-031)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -340,6 +364,7 @@ def parser() -> argparse.ArgumentParser:
     r = sub.add_parser("regime")
     r.add_argument("--days", type=int, default=10)
     r.set_defaults(fn=cmd_regime)
+    sub.add_parser("health").set_defaults(fn=cmd_health)
     return p
 
 

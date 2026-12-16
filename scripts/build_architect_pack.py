@@ -13,6 +13,7 @@ API keys or account details are written.
 
 Usage:
     python scripts/build_architect_pack.py          # → docs/architect_pack/CURRENT_STATE.md
+    python scripts/build_architect_pack.py --out PATH   # elsewhere (agent team: keeps the tracked copy clean)
 """
 
 from __future__ import annotations
@@ -473,7 +474,8 @@ def section_known_gaps() -> str:
 8. **Parallel edits.** A concurrent dashboard redesign was swept into a commit and broke the Vercel build."""
 
 
-def main() -> None:
+def main(out: Optional[Path] = None) -> None:
+    out = out or OUT
     client = _db()
     sections = [
         ("Findings (computed)", lambda: section_open_findings(client)),
@@ -500,10 +502,13 @@ def main() -> None:
         except Exception as exc:  # one failed section must not lose the rest
             body = f"_section unavailable: {exc}_"
         parts.append(f"## {title}\n\n{body}\n")
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text("\n".join(parts), encoding="utf-8")
-    print(f"wrote {OUT} ({OUT.stat().st_size // 1024} KB)")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(parts), encoding="utf-8")
+    print(f"wrote {out} ({out.stat().st_size // 1024} KB)")
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    ap = argparse.ArgumentParser(description="Build the architect evidence pack")
+    ap.add_argument("--out", type=Path, default=None, help="output file (default: the tracked pack)")
+    main(ap.parse_args().out)
