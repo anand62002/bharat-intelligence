@@ -100,7 +100,7 @@
 - ✅ 2026-12-13 WP-027 exposure gate in SHADOW mode (merged): market state + per-BUY PASS/BLOCK recorded, nothing enforced; promotion only via ADR-009's pre-registered test (≥300 labelled rows, ≥8 weeks). Also fixed: portfolio-risk snapshots unsaved since 18 Sep, impact-cost model ~25× too high, discovery calls dropped by a NameError since 30 Nov.
 - ✅ 2026-12-13 WP-028 testable thesis claims (merged): 2–4 rule-built claims saved at entry (BUY + new discovery calls); holdings reviewed against them (BROKEN ≥ half fail, WEAKENED one); WP-021 rule kept as the fallback.
 - ✅ 2026-12-13 WP-029 results note (merged): when a holding reports, a ≤150-word note on YoY/QoQ/margin and its thesis claims, numbers computed in code, Haiku wording rejected if it cites any other number. Also fixed: Fixie proxy password was being written to the logs.
-- 🔄 2026-12-13 WP-030 discovery Filters 8 (relative strength, top fifth over 6 months) and 9 (post-results drift) (PR open); raw values in every candidate-ledger row so ADR-002's walk-forward can judge them.
+- ✅ 2026-12-13 WP-030 discovery Filters 8 (relative strength, top fifth over 6 months) and 9 (post-results drift) (merged); raw values in every candidate-ledger row so ADR-002's walk-forward can judge them.
 
 Progress is no longer counted here.** "78 / 90 items (87%)" counted features shipped, not outcomes achieved (Fable review, REVIEW.md §4). Since 2026-11-12 the plan is `docs/architecture/workplan.yaml` and progress is `docs/architecture/STATUS.md`; outcomes are measured in the evidence pack (`scripts/build_architect_pack.py`). This file is kept as history.
 
