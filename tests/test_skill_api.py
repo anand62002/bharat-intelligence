@@ -232,7 +232,7 @@ def test_limits_match_decision_config():
 
 def _frontmatter(path: Path) -> dict:
     text = path.read_text(encoding="utf-8")
-    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n", text, re.S)
     assert m, f"{path} has no frontmatter"
     return yaml.safe_load(m.group(1))
 
