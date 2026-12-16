@@ -1763,14 +1763,19 @@ async def get_portfolio_alerts(
     """Returns all unresolved portfolio alerts, most severe first."""
     _sev = {"CRITICAL": 0, "DANGER": 1, "WARNING": 2, "INFO": 3}
 
+    # Newest first BEFORE the row cap. Nothing resolves alerts, so ~9,850 unresolved
+    # rows had built up by Dec 2026; with no ORDER BY, PostgREST's 1,000-row cap
+    # returned an arbitrary 1,000 of them — none from the last two weeks.
     rows = (_db()
             .table("portfolio_alerts")
             .select("*")
             .eq("resolved", False)
+            .order("created_at", desc=True)
+            .limit(1000)
             .execute()
             .data or [])
 
-    rows.sort(key=lambda r: _sev.get((r.get("severity") or "INFO").upper(), 99))
+    rows.sort(key=lambda r: _sev.get((r.get("severity") or "INFO").upper(), 99))   # stable: newest within severity
     return rows
 
 
