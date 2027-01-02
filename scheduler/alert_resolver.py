@@ -56,7 +56,7 @@ log = logging.getLogger(__name__)
 CONDITION_REFIRE_HOURS: dict[str, int] = {
     "STOPLOSS_HIT": 24, "STOPLOSS_PROXIMITY": 24,
     "TARGET_HIT": 24, "TARGET_PROXIMITY": 24,
-    "REC_MILESTONE": 24, "CRITICAL_DANGER": 24,
+    "REC_MILESTONE": 24, "CRITICAL_DANGER": 24, "STALE_PRICE": 24,
     "SECTOR_CONCENTRATION": 24, "MACRO_CLUSTER": 24,
     "CORR_CLUSTER": 168,
 }
@@ -64,7 +64,7 @@ CONDITION_REFIRE_HOURS: dict[str, int] = {
 # holding by governance/performance_tracker (rec outcomes) — those are one-off events.
 HOLDING_CONDITION_TYPES = {
     "STOPLOSS_HIT", "STOPLOSS_PROXIMITY", "TARGET_HIT", "TARGET_PROXIMITY",
-    "REC_MILESTONE", "CRITICAL_DANGER",
+    "REC_MILESTONE", "CRITICAL_DANGER", "STALE_PRICE",
 }
 # Portfolio-level monitor alerts (symbol = sector / macro cluster / "PORTFOLIO").
 PORTFOLIO_CONDITION_TYPES = {"SECTOR_CONCENTRATION", "MACRO_CLUSTER", "CORR_CLUSTER"}

@@ -906,3 +906,35 @@
   rollback: "Revert the PR; rows seeded or resolved meanwhile are correct and can stay."
   effort_hours: 4
   metric: "Decision quality: calibrated beat-Nifty rate computed on a complete, non-growing-duplicate table. Known by rows minus distinct rec_id staying flat."
+
+- id: WP-041
+  title: "Alert when an open holding has had no fresh price for a full trading session"
+  adr: ADR-005
+  why: "A failed or frozen price is replaced silently by the stored one, so a stop breach can go unseen. Nothing records how old a price is."
+  depends_on: []
+  risk: medium
+  autonomy: review
+  model: claude-sonnet-5-5
+  touches: [scheduler/portfolio_monitor.py, scheduler/alert_resolver.py, tests/test_stale_price.py, tests/test_alert_resolver.py, CLAUDE.md]
+  db_migration: null
+  prod_data_change: "None by hand. The monitor starts writing STALE_PRICE rows to portfolio_alerts when the condition holds."
+  steps:
+    - "Fresh price, defined per run: the NSE quote answered, or yfinance's last non-NaN bar is dated on or after the latest Nifty 50 bar. The info-dict fallback has no date and does not count. Read the Nifty's latest bar once per run."
+    - "If pricing by symbol returns nothing, try the holding's yf_symbol before calling it unpriced."
+    - "Record in the run's return value (tracked_job stores it in daily_runs.details.output): price_check = {checked: [holding ids], unpriced: [holding ids]}. No new column."
+    - "Raise STALE_PRICE only when all hold: (a) this run got no fresh price; (b) the Nifty has a bar dated today, so weekends and holidays are silent; (c) on the last earlier trading session (latest run_date before today for which scheduler.invariants.is_trading_day is true) at least two portfolio_monitor runs checked the holding and every one of them listed it as unpriced."
+    - "Use the existing path: _alert_exists (24 h window) and _create_alert, severity DANGER, with holding_id. The detail gives the stored price and says stop and target checks are running on it."
+    - "If the Nifty lookup or the daily_runs read fails: no alert, and append to the run's errors so the run shows WARNING."
+    - "alert_resolver: add STALE_PRICE to CONDITION_REFIRE_HOURS (24) and HOLDING_CONDITION_TYPES."
+  acceptance:
+    - "One failed fetch, or a session with one unpriced run out of several: no alert"
+    - "All runs of the last session and this run unpriced: exactly one STALE_PRICE alert in 24 h"
+    - "Run on a Saturday, Sunday or a weekday with no Nifty bar for today: no alert"
+    - "A yfinance bar older than the Nifty's latest bar, with NSE failing, counts as unpriced"
+    - "alert_resolver.plan resolves STALE_PRICE as CONDITION_CLEARED once it has not re-fired for 96 h, and as HOLDING_CLOSED for a closed holding; the newest live one is kept"
+    - "pytest tests/test_stale_price.py tests/test_alert_resolver.py tests/test_holding_danger.py tests/test_nse_prices.py passes"
+    - "NEEDS-PROD: the next portfolio_monitor daily_runs row has details.output.price_check with checked equal to holdings_checked"
+  tests: [tests/test_stale_price.py, tests/test_alert_resolver.py]
+  rollback: "Revert the PR. Open STALE_PRICE rows then expire after 30 days."
+  effort_hours: 3
+  metric: "Reliability: an open holding without a fresh price is reported by the next trading day. Known by a STALE_PRICE alert in the tests and price_check in the job ledger."

@@ -73,6 +73,16 @@ def test_condition_cleared_after_refire_window_plus_grace():
     assert r == {stale["id"]: "CONDITION_CLEARED", corr_stale["id"]: "CONDITION_CLEARED"}
 
 
+def test_stale_price_follows_the_holding_condition_rules():
+    kept = alert("STALE_PRICE", severity="DANGER", hours_ago=95)
+    older = alert("STALE_PRICE", severity="DANGER", hours_ago=120)
+    cleared = alert("STALE_PRICE", severity="DANGER", holding="h3", hours_ago=97)
+    closed = alert("STALE_PRICE", severity="DANGER", holding="h2", hours_ago=1)
+    r = reasons(ar.plan([kept, older, cleared, closed], HOLDINGS, NOW, True))
+    assert r == {older["id"]: "SUPERSEDED", cleared["id"]: "CONDITION_CLEARED",
+                 closed["id"]: "HOLDING_CLOSED"}
+
+
 def test_condition_cleared_skipped_when_monitor_not_healthy():
     stale = alert("TARGET_HIT", days_ago=30)
     old = alert("TARGET_HIT", days_ago=60)

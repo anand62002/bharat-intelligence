@@ -147,7 +147,7 @@ def _run_analyse(h, reviews):
         created.append({"alert_type": alert_type, "title": title, "detail": detail})
         return "id-1"
 
-    with patch.object(pm, "_fetch_current_price", return_value=None), \
+    with patch.object(pm, "_quote_holding", return_value=pm.Quote(None, "none", None)), \
          patch.object(pm, "_alert_exists", return_value=False), \
          patch.object(pm, "_create_alert", side_effect=fake_create), \
          patch.object(pm, "_has_negative_news", return_value=False), \
