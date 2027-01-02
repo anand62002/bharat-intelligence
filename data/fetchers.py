@@ -20,6 +20,7 @@ from bs4 import BeautifulSoup
 
 from data.run_cache import memoise_run, symbol_key   # P7-H intra-run memoisation
 from data.fundamentals_cache import persist_cache    # P7-I persistent cache
+from data.symbol_map import url_ticker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger(__name__)
@@ -1074,7 +1075,7 @@ def get_bse_announcements(symbol: str = "", hours: int = 24) -> list[dict]:
     # BSE uses SCRIPCD (numeric code); for simplicity use scrip name when no code known
     scrip = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
 
-    url = _BSE_ANN_URL.format(prev_date=prev_date, to_date=to_date, scrip=scrip)
+    url = _BSE_ANN_URL.format(prev_date=prev_date, to_date=to_date, scrip=url_ticker(scrip))
     try:
         req = _Req(url, headers=_BSE_ANN_HEADERS)
         with _open(req, timeout=10) as resp:
@@ -1244,7 +1245,7 @@ def get_screener_data(symbol: str) -> dict | None:
 
     for candidate in candidates:
         for variant in ("consolidated/", ""):   # consolidated first
-            url = f"https://www.screener.in/company/{candidate}/{variant}"
+            url = f"https://www.screener.in/company/{url_ticker(candidate)}/{variant}"
             try:
                 with _screener_semaphore:   # max 5 concurrent screener.in requests
                     r = session.get(
@@ -2131,7 +2132,7 @@ def get_screener_history(symbol: str) -> dict | None:
 
     for candidate in candidates:
         for variant in ("consolidated/", ""):   # consolidated first
-            url = f"https://www.screener.in/company/{candidate}/{variant}"
+            url = f"https://www.screener.in/company/{url_ticker(candidate)}/{variant}"
             try:
                 with _screener_semaphore:   # max 5 concurrent screener.in requests
                     r = session.get(

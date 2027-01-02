@@ -232,7 +232,7 @@ def _sharpe(port_returns: "pd.Series", vol: float) -> Optional[float]:
 def _correlation_matrix(returns: "pd.DataFrame") -> dict:
     """Return correlation matrix as a dict-of-dicts.
 
-    A holding with no price history (e.g. 522275.BO, which yfinance stopped
+    A holding with no price history (e.g. a BSE code yfinance stopped
     serving) is dropped; any other undefined pair is None. A NaN here made the
     snapshot JSON-unserialisable, so no snapshot was saved from 2026-09-18 on.
     """

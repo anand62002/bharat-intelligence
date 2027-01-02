@@ -24,7 +24,15 @@ def test_nse_ticker_resolves_brand_names_and_skips_bse_only():
     assert nse_ticker("IHCL") == "INDHOTEL"
     assert nse_ticker("HITACHIENERGYINDIA.NS") == "POWERINDIA"
     assert nse_ticker("ELFORGE") is None            # BSE-only
-    assert nse_ticker("522275.BO") is None
+    assert nse_ticker("500325.BO") is None
+
+
+def test_ge_vernova_is_quoted_on_nse_under_any_stored_code():
+    for s in ("GEVERNOVA", "GE VERNOVA", "GETDINDIA", "522275.BO", "GVT&D.NS"):
+        assert nse_ticker(s) == "GVT&D"
+        with patch.object(nse_mcp, "call_tool", return_value=_quote(101.0)) as c:
+            assert nse_mcp.live_price(s) == 101.0
+        assert c.call_args.args[2] == {"symbol": "GVT&D"}      # a JSON argument, not a URL
 
 
 def _quote(ltp, prev=100.0):

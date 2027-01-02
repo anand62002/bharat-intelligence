@@ -1844,9 +1844,10 @@ def _match_holding(symbol: str, holdings: list[dict]) -> Optional[dict]:
         if _base_sym(h.get("symbol") or "") == base:
             return h
     try:
-        from data.symbol_map import resolve_yf
+        from data.symbol_map import canonical_ticker
+        canon = canonical_ticker(symbol)
         for h in holdings:
-            if _base_sym(resolve_yf(f"{_base_sym(h.get('symbol') or '')}.NS") or "") == base:
+            if canon and canon in (canonical_ticker(h.get("yf_symbol")), canonical_ticker(h.get("symbol"))):
                 return h
     except Exception as exc:
         log.warning("Holdings review: symbol map lookup failed for %s: %s", symbol, exc)
@@ -1925,14 +1926,16 @@ def _minimal_review_rec(holding: dict, stored: Optional[tuple[list, str]] = None
 
 
 def _supersede_reviews(client, symbols: list[str], errors: list[str]) -> None:
-    """Retire each holding's previous live review so exactly one is live per holding."""
+    """Retire each holding's previous live review so exactly one is live per holding —
+    including one saved under an older code of the same stock (WP-040)."""
     if not symbols:
         return
+    from data.symbol_map import ticker_variants
     from scheduler.decision import KIND_HOLDING_REVIEW
     try:
         (client.table("recommendations")
          .update({"valid_till": str(date.today() - timedelta(days=1))})
-         .in_("symbol", sorted(set(symbols)))
+         .in_("symbol", sorted(set().union(*(ticker_variants(s) for s in symbols))))
          .eq("metadata->>kind", KIND_HOLDING_REVIEW)
          .gte("valid_till", str(date.today()))
          .execute())

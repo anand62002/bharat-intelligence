@@ -50,6 +50,8 @@ from typing import Optional
 
 from bs4 import BeautifulSoup
 
+from data.symbol_map import url_ticker
+
 logger = logging.getLogger(__name__)
 
 # ── re-use session/HTTP layer from analyst fetcher ────────────────────────────
@@ -125,7 +127,7 @@ def _trendlyne_equity_url(symbol: str) -> str:
     Uses the /NSE/ suffix so Trendlyne resolves the symbol server-side.
     """
     clean = symbol.replace(".NS", "").replace(".BO", "").upper()
-    return f"{_BASE_URL}/equity/{clean}/NSE/"
+    return f"{_BASE_URL}/equity/{url_ticker(clean)}/NSE/"
 
 
 # ──────────────────────────────────────────────────────────────────────────────

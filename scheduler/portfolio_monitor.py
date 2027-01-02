@@ -789,7 +789,7 @@ def _build_telegram_message(
 def _load_live_reviews(client) -> dict[str, dict]:
     """
     Live HOLDING_REVIEW rows (one per holding, saved by the 06:00 pipeline),
-    keyed by base ticker. Empty dict on any failure — the danger check then
+    keyed by canonical ticker. Empty dict on any failure — the danger check then
     sees zeros and stays quiet, which is logged.
     """
     if not client:
@@ -818,7 +818,7 @@ def _analyse_holding(
     """
     Run all alert checks for a single holding.
 
-    `reviews` is _load_live_reviews() output (base ticker → live HOLDING_REVIEW
+    `reviews` is _load_live_reviews() output (canonical ticker → live HOLDING_REVIEW
     row); the CRITICAL DANGER check reads its danger values from there.
 
     Returns a summary dict:
@@ -863,7 +863,7 @@ def _analyse_holding(
     # until then — meant the alert below could never fire.
     review = review_for_holding(holding, reviews or {})
     if review is None:
-        log.info("[%s] no live holding review — danger check skipped", symbol)
+        log.warning("[%s] no live holding review — danger check skipped", symbol)
     danger = holding_danger(review)
     eff_danger_drop = danger["drop_pct"]
     eff_danger_conf = danger["confidence"]

@@ -371,3 +371,32 @@ class TestSplitAdjustedOutcomes:
         d = date.today() - timedelta(days=40)
         self._run(ot.run_forward_polling, monkeypatch, _make_mock_row(rec_date=d))
         assert seen == [{"RELIANCE.NS": d}]
+
+
+def test_retired_code_measures_from_the_real_price_and_keeps_the_stored_entry(monkeypatch, splits):
+    """WP-040: entries stored under a dead code are its last price, repeated."""
+    row = {**_make_mock_row(symbol="522275.BO", entry_price=200.0), "outcome_t30": "PENDING"}
+    for job in (run_outcome_tracking, ot.run_forward_polling):
+        client = MagicMock()
+        t = client.table.return_value
+        t.select.return_value.execute.return_value.data = [dict(row)]
+        t.select.return_value.or_.return_value.execute.return_value.data = [dict(row)]
+        monkeypatch.setattr(ot, "_supabase", lambda: client)
+        monkeypatch.setattr(ot, "_fetch_price_on_date",
+                            lambda s, d, window=4: 100.0 if s == "GVT&D.NS" else 22000.0)
+        monkeypatch.setattr(ot, "_batch_current_prices",
+                            lambda syms: {"GVT&D.NS": 100.0, ot.NIFTY_SYMBOL: 22000.0})
+        job()
+        writes = [c.args[0] for c in t.update.call_args_list]
+        assert writes and not any("entry_price" in w for w in writes)
+        w = writes[-1]
+        got = w.get("price_t90", w.get("price_live"))
+        assert got == 100.0
+        nifty_ret = 22000.0 / row["nifty_entry"] - 1
+        assert w.get("alpha_t90", w.get("alpha_live")) == pytest.approx(-nifty_ret, abs=1e-5)
+
+
+def test_retired_code_without_a_price_stays_unresolved(monkeypatch):
+    monkeypatch.setattr(ot, "_fetch_price_on_date", lambda *a, **k: None)
+    assert ot._entry_for_returns("522275.BO", "GVT&D.NS", date(2026, 12, 1), 200.0) is None
+    assert ot._entry_for_returns("TCS.NS", "TCS.NS", date(2026, 12, 1), 200.0) == 200.0

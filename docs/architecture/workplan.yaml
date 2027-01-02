@@ -852,3 +852,29 @@
   rollback: "Revert the PR."
   effort_hours: 4
   metric: "Decision quality: no outcome or label below -45 pts that is explained by a split after entry."
+
+- id: WP-040
+  title: "Price GE Vernova from its NSE listing; match holding reviews through the alias map"
+  adr: null
+  why: "A BSE-only alias had no price source, so its price never changed. Reviews are matched by raw ticker, so a holding whose stored ticker differs from the alias map gets no review and no danger check."
+  depends_on: []
+  risk: medium
+  autonomy: review
+  model: claude-opus-5-5
+  touches: [data/symbol_map.py, api/main.py, dashboard/src/App.jsx, scheduler/decision.py, scheduler/portfolio_monitor.py, scheduler/orchestrator.py, agents/outcome_tracker.py, data/fetchers.py, data/options_fetcher.py, data/trendlyne_fetcher.py, data/trendlyne_analyst_fetcher.py, tests/]
+  db_migration: null
+  prod_data_change: "None in this PR. Any re-pin of a stored ticker goes through the existing POST /api/symbol/override endpoint after deploy."
+  steps:
+    - "Map GEVERNOVA, GE VERNOVA and GETDINDIA to GVT&D.NS in YF_SYMBOL_MAP, _NSE_OVERRIDES and the dashboard alias copy. Also resolve the old code 522275.BO to GVT&D.NS, because stored rows still carry it."
+    - "Check every place that puts the ticker in a URL or a PostgREST filter: the '&' must be encoded (screener.in slug, Trendlyne, NSE quote, Google News, .or_() strings)."
+    - "review_for_holding / live_reviews_by_ticker: compare tickers after applying the alias map on both sides, so INDHOTEL = IHCL and GVT&D = 522275 = GEVERNOVA."
+    - "portfolio_monitor: log a WARNING naming each open holding that has no live review."
+  acceptance:
+    - "Resolver tests: the three names and 522275.BO all give GVT&D.NS; nse_ticker gives GVT&D"
+    - "review_for_holding matches for IHCL, HITACHIENERGYINDIA, BHARATSEAT and GEVERNOVA with either the old or the new stored ticker"
+    - "A test shows '&' is encoded in each outgoing URL built from the ticker"
+    - "NEEDS-PROD: the alias is priced from NSE, and aliased holdings show their review"
+  tests: [tests/test_symbol_alias_resolution.py, tests/test_nse_prices.py, tests/test_holding_danger.py, tests/test_ticker_url_encoding.py, tests/test_outcome_tracker.py]
+  rollback: "Revert the PR and re-pin the previous ticker."
+  effort_hours: 2
+  metric: "Reliability: no open holding with a stale price or a missing review."

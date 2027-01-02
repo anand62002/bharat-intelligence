@@ -206,6 +206,26 @@ def _batch_prices_on_date(yf_symbols: list[str], target_date: date,
     return out
 
 
+def _entry_for_returns(symbol: str, yf_sym: str, rec_date: date, stored: float | None,
+                       seen: dict | None = None) -> float | None:
+    """
+    The entry price to measure a row's return from. Normally the stored one; for a
+    row saved under a retired code (symbol_map.RETIRED_CODES) the stored entry is
+    the last price before the source died, repeated daily, so the real price on
+    rec_date is read instead. The stored entry is never rewritten (ADR-006). None
+    when that price is unavailable: the row is then left unresolved. `seen` is a
+    run-local cache, since many rows share a date.
+    """
+    from data.symbol_map import RETIRED_CODES
+    if stored and symbol.upper().split(".")[0] in RETIRED_CODES:
+        seen = {} if seen is None else seen
+        key = (yf_sym, rec_date)
+        if key not in seen:
+            seen[key] = _fetch_price_on_date(yf_sym, rec_date, window=3)
+        return seen[key]
+    return float(stored) if stored else None
+
+
 def _resolve_yf_symbol(symbol: str) -> str:
     """
     Convert a plain NSE symbol to its yfinance ticker.
@@ -373,6 +393,7 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
     stats = {"tracked": 0, "updated": 0, "hits": 0, "misses": 0, "split_lookup_failed": 0,
              "alpha_90d_values": []}
 
+    seen_entries: dict = {}
     for row in rows:
         try:
             rec_date_str = row.get("rec_date")
@@ -391,7 +412,6 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
                 log.debug("[%s] Skipping — missing entry_price or nifty_entry", symbol)
                 continue
 
-            entry_price = float(entry_price)
             nifty_entry = float(nifty_entry)
 
             updates: dict = {}
@@ -416,6 +436,12 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
 
                 stats["tracked"] += 1
 
+                entry = _entry_for_returns(symbol, yf_sym, rec_date, entry_price, seen_entries)
+                if entry is None:
+                    log.warning("[%s] t%d: no price for entry date %s", symbol, horizon, rec_date)
+                    errors.append(f"{symbol} t{horizon}: no historical price for entry date {rec_date}")
+                    continue
+
                 price_on_date = _fetch_price_on_date(yf_sym, horizon_date)
                 nifty_on_date = _fetch_price_on_date(NIFTY_SYMBOL, horizon_date)
 
@@ -425,7 +451,7 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
                     errors.append(f"{symbol} t{horizon}: price data unavailable")
                     continue
 
-                adj_entry = corporate_actions.adjusted_entry(yf_sym, rec_date, entry_price)
+                adj_entry = corporate_actions.adjusted_entry(yf_sym, rec_date, entry)
                 if adj_entry is None:
                     stats["split_lookup_failed"] += 1
                     errors.append(f"{symbol} t{horizon}: split adjustment unknown")
@@ -608,6 +634,7 @@ def run_forward_polling(dry_run: bool = False) -> dict:
 
     stats = {"polled": 0, "live_updated": 0, "t30_resolved": 0, "split_lookup_failed": 0}
 
+    seen_entries: dict = {}
     for row in rows:
         try:
             rec_date_str = row.get("rec_date")
@@ -642,6 +669,12 @@ def run_forward_polling(dry_run: bool = False) -> dict:
                     errors.append(f"{symbol}: no historical price for entry date {rec_date}")
                     continue
 
+            entry_price = _entry_for_returns(symbol, yf_sym, rec_date, entry_price, seen_entries)
+            if entry_price is None:
+                log.warning("[%s] no price for entry date %s — skipping", symbol, rec_date)
+                errors.append(f"{symbol}: no historical price for entry date {rec_date}")
+                continue
+
             if not nifty_entry:
                 fetched_nifty = _fetch_price_on_date(NIFTY_SYMBOL, rec_date, window=3)
                 if fetched_nifty:
@@ -659,7 +692,6 @@ def run_forward_polling(dry_run: bool = False) -> dict:
                     errors.append(f"{symbol}: no NIFTY price for entry date {rec_date}")
                     continue
 
-            entry_price = float(entry_price)
             nifty_entry = float(nifty_entry)
             stats["polled"] += 1
 

@@ -32,6 +32,7 @@ import logging
 from typing import Any, Optional
 
 from data import decision_config as dc
+from data.symbol_map import canonical_ticker
 
 log = logging.getLogger(__name__)
 
@@ -557,21 +558,19 @@ def fundamental_danger(agent_results: Optional[dict]) -> dict:
     return {"danger_level": d.get("level"), "danger_triggers": [str(t) for t in triggers]}
 
 
-def _base_ticker(sym: Any) -> str:
-    return str(sym or "").strip().upper().replace(".NS", "").replace(".BO", "")
-
-
 def live_reviews_by_ticker(rows: list[dict]) -> dict[str, dict]:
-    """Newest live review per base ticker (rows ordered newest first, or not)."""
+    """Newest live review per canonical ticker (rows ordered newest first, or not)."""
     out: dict[str, dict] = {}
     for r in sorted(rows or [], key=lambda r: str(r.get("created_at") or ""), reverse=True):
-        out.setdefault(_base_ticker(r.get("symbol")), r)
+        out.setdefault(canonical_ticker(r.get("symbol")), r)
     return out
 
 
 def review_for_holding(holding: dict, by_ticker: dict[str, dict]) -> Optional[dict]:
-    return (by_ticker.get(_base_ticker(holding.get("yf_symbol")))
-            or by_ticker.get(_base_ticker(holding.get("symbol"))))
+    """The alias map is applied on both sides: a holding stored as IHCL.NS or under a
+    retired code still finds the review the pipeline saved as INDHOTEL.NS (WP-040)."""
+    return (by_ticker.get(canonical_ticker(holding.get("yf_symbol")))
+            or by_ticker.get(canonical_ticker(holding.get("symbol"))))
 
 
 def holding_danger(review: Optional[dict]) -> dict:

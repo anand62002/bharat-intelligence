@@ -53,6 +53,8 @@ from typing import Optional
 import requests
 from bs4 import BeautifulSoup
 
+from data.symbol_map import url_ticker
+
 logger = logging.getLogger(__name__)
 
 # ── credentials ──────────────────────────────────────────────────────────────
@@ -798,7 +800,7 @@ def get_analyst_targets(symbol: str, force_refresh: bool = False) -> dict:
 
     try:
         # ── Fetch analyst-targets sub-page ────────────────────────────────────
-        at_url   = f"{_BASE_URL}/equity/{sym}/analyst-targets/"
+        at_url   = f"{_BASE_URL}/equity/{url_ticker(sym)}/analyst-targets/"
         at_html  = _fetch_page(at_url)
         parsed   = {}
 
@@ -809,7 +811,7 @@ def get_analyst_targets(symbol: str, force_refresh: bool = False) -> dict:
 
         # ── Fallback: main stock page ─────────────────────────────────────────
         if not parsed.get("consensus_target") and not parsed.get("analyst_count"):
-            main_url  = f"{_BASE_URL}/equity/{sym}/"
+            main_url  = f"{_BASE_URL}/equity/{url_ticker(sym)}/"
             main_html = _fetch_page(main_url)
             if main_html:
                 parsed = _parse_main_stock_page(main_html)

@@ -91,7 +91,7 @@ def _yfinance_earnings_date(symbol: str) -> date | None:
     try:
         import yfinance as yf
         # Use YF_SYMBOL_MAP to resolve correct ticker — handles BSE-only stocks
-        # (GEVERNOVA→522275.BO, ELFORGE→ELFORGE.BO) and NSE aliases
+        # (ELFORGE→ELFORGE.BO) and NSE aliases
         # (IHCL→INDHOTEL.NS, SHAKTIPUMPS→SHAKTIPUMP.NS, etc.)
         if "." in symbol or symbol.startswith("^"):
             yf_sym = symbol

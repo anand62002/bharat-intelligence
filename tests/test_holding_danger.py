@@ -14,6 +14,8 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -76,13 +78,55 @@ def test_holding_danger_tolerates_nulls():
 def test_newest_review_wins_and_matches_by_yf_symbol_or_base():
     old = review_row("BHARATSE.NS", drop=10, created="2026-11-29T00:30:00Z")
     new = review_row("BHARATSE.NS", drop=20, created="2026-11-30T00:30:00Z")
-    bse = review_row("522275.BO", drop=30)
+    bse = review_row("ELFORGE.BO", drop=30)
     by = d.live_reviews_by_ticker([old, new, bse])
     # holding symbol is the brand name; yf_symbol carries the ticker
     assert d.review_for_holding({"symbol": "BHARATSEAT", "yf_symbol": "BHARATSE.NS"}, by) is new
-    assert d.review_for_holding({"symbol": "GEVERNOVA", "yf_symbol": "522275.BO"}, by) is bse
+    assert d.review_for_holding({"symbol": "ELFORGE", "yf_symbol": "ELFORGE.BO"}, by) is bse
     assert d.review_for_holding({"symbol": "BHARATSE", "yf_symbol": None}, by) is new
     assert d.review_for_holding({"symbol": "NOPE", "yf_symbol": "NOPE.NS"}, by) is None
+
+
+@pytest.mark.parametrize("name,old,new", [
+    ("IHCL", "IHCL.NS", "INDHOTEL.NS"),
+    ("HITACHIENERGYINDIA", "HITACHIENERGYINDIA.NS", "POWERINDIA.NS"),
+    ("BHARATSEAT", "BHARATSEAT.NS", "BHARATSE.NS"),
+    ("GEVERNOVA", "522275.BO", "GVT&D.NS"),
+])
+def test_review_matches_whichever_code_either_side_was_stored_under(name, old, new):
+    for review_sym in (old, new):
+        rv = review_row(review_sym, drop=75, conf=82)
+        by = d.live_reviews_by_ticker([rv, review_row("TCS.NS")])
+        for stored in (old, new, None):
+            h = _quiet_holding(symbol=name, yf_symbol=stored)
+            assert d.review_for_holding(h, by) is rv
+            assert _run_analyse(h, by)[0]["alerts_created"] == ["CRITICAL_DANGER"]
+
+
+def test_newest_review_wins_across_old_and_new_codes():
+    old = review_row("522275.BO", created="2026-11-29T00:30:00Z")
+    new = review_row("GVT&D.NS", created="2026-11-30T00:30:00Z")
+    assert d.live_reviews_by_ticker([old, new]) == {"GVT&D": new}
+
+
+def test_monitor_warns_naming_each_holding_without_a_review(caplog):
+    by = d.live_reviews_by_ticker([review_row("AAA.NS", drop=0)])
+    with caplog.at_level("WARNING", logger=pm.log.name):
+        _run_analyse(_quiet_holding(), by)
+        _run_analyse(_quiet_holding(symbol="BBB", yf_symbol="BBB.NS"), by)
+    msgs = [r.getMessage() for r in caplog.records if "no live holding review" in r.getMessage()]
+    assert msgs == ["[BBB] no live holding review — danger check skipped"]
+
+
+def test_pipeline_matches_and_supersedes_across_codes():
+    h = dict(holding("GEVERNOVA"), yf_symbol="522275.BO")
+    assert orch._match_holding("GVT&D.NS", [holding("TCS"), h]) is h
+    db = FakeDB([])
+    db.tables["recommendations"] = [review_row("522275.BO"), review_row("TCS.NS")]
+    errors = []
+    orch._supersede_reviews(db, ["GVT&D.NS"], errors)
+    live = [r["symbol"] for r in db.tables["recommendations"] if r["valid_till"] >= str(TODAY)]
+    assert live == ["TCS.NS"] and errors == []
 
 
 def test_fundamental_danger_extraction():
