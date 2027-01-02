@@ -8,6 +8,7 @@ All Supabase calls are mocked. Tests cover:
 """
 from __future__ import annotations
 
+from datetime import date
 from unittest.mock import MagicMock, patch, call
 
 import pytest
@@ -512,6 +513,12 @@ class TestRunConcentrationIntegration:
     Verify concentration check is called as part of run() with >= 2 holdings.
     We mock _check_concentration itself to keep these tests fast and focused.
     """
+
+    @pytest.fixture(autouse=True)
+    def _offline_nifty(self, monkeypatch):
+        """run() reads the Nifty's sessions once (WP-041); keep that off the network."""
+        monkeypatch.setattr("scheduler.portfolio_monitor._nifty_sessions",
+                            lambda: [date(2026, 12, 31)])
 
     @patch("scheduler.portfolio_monitor._check_concentration")
     @patch("scheduler.portfolio_monitor._fii_net_5session", return_value=0.0)

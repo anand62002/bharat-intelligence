@@ -224,6 +224,12 @@ Stock analysis/
 │   │                           #   HOLDING_REVIEW rec (scheduler/decision.py::holding_danger), thresholds
 │   │                           #   data/decision_config.py CRITICAL_DANGER_DROP_PCT 55 / _CONF 65 (2026-11-30; was 70,
 │   │                           #   unreachable — fundamental's CRITICAL level is 55 % / 0.82)
+│   │                           # STALE_PRICE (DANGER, WP-041): no fresh price in this run nor in any run of the last
+│   │                           #   session (≥2 runs checked it, none since priced it), only when the Nifty has a bar today.
+│   │                           #   Fresh = NSE answered, or the yfinance bar is not older than the Nifty's latest; the undated
+│   │                           #   info-dict price is not. Each run's return value carries price_check {checked, unpriced}
+│   │                           #   (holding ids) → daily_runs.details.output, which later runs read back. Nifty or daily_runs
+│   │                           #   read fails → no alert, run WARNING. yf_symbol is tried only when symbol has no price.
 │   ├── alert_resolver.py       # (2026-12-16) daily 19:45 IST: resolves portfolio_alerts that no
 │   │                           #   longer describe anything live (nothing set resolved=true before —
 │   │                           #   9,850 open rows). First match: HOLDING_CLOSED > SUPERSEDED (newer

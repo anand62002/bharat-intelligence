@@ -77,9 +77,9 @@ def test_checked_price_when_neither_source_has_a_price():
 
 def test_portfolio_monitor_price_goes_through_the_check():
     from scheduler import portfolio_monitor as pm
-    with patch.object(pm, "_fetch_yf_price", return_value=None), \
+    with patch.object(pm, "_fetch_yf_quote", return_value=(None, None)), \
          patch.object(nse_mcp, "live_price", return_value=88.8):
-        assert pm._fetch_current_price("TITAN.NS") == 88.8
+        assert pm._quote_symbol("TITAN.NS").price == 88.8
 
 
 def test_api_portfolio_refresh_uses_the_checked_price(monkeypatch):
@@ -114,4 +114,4 @@ def test_monitor_skips_the_nan_partial_bar():
         def history(self, period):
             return pd.DataFrame({"Close": [101.0, float("nan")]})
     with patch.object(pm.yf, "Ticker", return_value=T()):
-        assert pm._fetch_yf_price("TITAN.NS") == 101.0
+        assert pm._fetch_yf_quote("TITAN.NS")[0] == 101.0

@@ -18,6 +18,8 @@ Per-holding logic
   • STOPLOSS_PROXIMITY alert    → severity='DANGER',  <10% above stoploss_price
   • TARGET_PROXIMITY alert      → severity='INFO',    <12% below target_price
   • REC_MILESTONE alert         → severity='INFO',    holding gained >15% vs avg_buy
+  • STALE_PRICE alert           → severity='DANGER',  no fresh price in this run nor in
+                                  any run of the last trading session (_check_stale_prices)
 
 De-duplication
 ──────────────
@@ -44,9 +46,10 @@ import math
 import os
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
+from zoneinfo import ZoneInfo
 
 import requests
 import yfinance as yf
@@ -87,6 +90,10 @@ _CORR_LOOKBACK_DAYS  = 60     # days of price history used for correlation
 _CORR_MIN_OVERLAP    = 20     # minimum overlapping data-points required per pair
 _CORR_DEDUP_HOURS    = 168    # 7-day dedup window (correlation changes slowly)
 
+# ── Stale price (WP-041) ──────────────────────────────────────────────────────
+_IST              = ZoneInfo("Asia/Kolkata")
+_STALE_MIN_RUNS   = 2     # runs of the last session that must have checked the holding
+
 # ── Market hours (IST, 24h) ───────────────────────────────────────────────────
 _MARKET_OPEN_H  = 9
 _MARKET_OPEN_M  = 0
@@ -116,28 +123,91 @@ def _supabase():
 # Price fetching
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _fetch_current_price(symbol: str) -> Optional[float]:
+class Quote(NamedTuple):
+    price:    Optional[float]
+    source:   str                 # "nse_mcp" | "yfinance" | "none"
+    bar_date: Optional[date]      # session of the yfinance bar; None when undated
+
+
+def _bar_date(ts) -> Optional[date]:
+    """IST session date of a yfinance index entry (None if it is not a timestamp)."""
+    if not hasattr(ts, "date"):
+        return None
+    return (ts.tz_convert(_IST) if getattr(ts, "tzinfo", None) else ts).date()
+
+
+def _quote_symbol(symbol: str) -> Quote:
     """
     Latest price: NSE's own quote (NSE MCP) when it answers, else yfinance;
     a > 1 % gap between them is recorded in the run's source health
-    (data/nse_mcp.checked_price). None on failure.
+    (data/nse_mcp.checked_price). price None on failure.
     """
     from data.symbol_map import is_excluded
     if is_excluded(symbol):
-        return None
+        return Quote(None, "none", None)
     from data.nse_mcp import checked_price
-    return checked_price(symbol, _fetch_yf_price(symbol))[0]
+    yf_price, bar = _fetch_yf_quote(symbol)
+    price, source = checked_price(symbol, yf_price)
+    return Quote(price, source, bar if source == "yfinance" else None)
 
 
-def _fetch_yf_price(symbol: str) -> Optional[float]:
-    """Latest close via yfinance (2-day history, then the info dict). None on failure."""
+def _quote_holding(holding: dict) -> Quote:
+    """
+    Price a holding by its symbol; only when that returns nothing, by its stored
+    yf_symbol (if that is a different ticker).
+    """
+    from data.symbol_map import resolve_yf
+    symbol = holding["symbol"]
+    quote  = _quote_symbol(symbol)
+    alt    = holding.get("yf_symbol")
+    if quote.price is None and alt and resolve_yf(alt) != resolve_yf(symbol):
+        quote = _quote_symbol(alt)
+        if quote.price is not None:
+            log.warning("[%s] priced by its yf_symbol %s — the symbol itself returned no price",
+                        symbol, alt)
+    return quote
+
+
+def _is_fresh(quote: Quote, nifty_bar: Optional[date]) -> Optional[bool]:
+    """
+    True  — NSE answered, or the yfinance bar is from the Nifty's latest session.
+    False — no price, an older bar, or an undated one (info-dict fallback).
+    None  — cannot tell: the Nifty lookup failed. Never counted as unpriced, so a
+            Yahoo outage leaves no evidence against a holding.
+    """
+    if quote.source == "nse_mcp":
+        return True
+    if nifty_bar is None:
+        return None
+    return quote.price is not None and quote.bar_date is not None and quote.bar_date >= nifty_bar
+
+
+def _nifty_sessions() -> list[date]:
+    """
+    Dates of the last ~5 sessions that have a Nifty 50 close, oldest first.
+    Raises when the lookup fails or comes back empty. NaN bars (yfinance's
+    placeholder for a session not traded yet) are not sessions.
+    """
+    from data.fetchers import yf_fetch_with_retry
+    hist = yf_fetch_with_retry(yf.Ticker("^NSEI").history, period="5d")
+    days = sorted({d for d in map(_bar_date, hist["Close"].dropna().index) if d}) if not hist.empty else []
+    if not days:
+        raise RuntimeError("no Nifty 50 bars returned")
+    return days
+
+
+def _fetch_yf_quote(symbol: str) -> tuple[Optional[float], Optional[date]]:
+    """
+    (latest close, its session date) via yfinance: 5-day history, then the info
+    dict, whose price has no date. (None, None) on failure.
+    """
     try:
         from data.symbol_map import resolve_yf, is_excluded  # noqa: E402
         if is_excluded(symbol):
-            return None
+            return None, None
         resolved = resolve_yf(symbol)
         if not resolved:
-            return None
+            return None, None
         from data.fetchers import yf_fetch_with_retry
         ticker = yf.Ticker(resolved)
         hist   = yf_fetch_with_retry(ticker.history, period="5d")
@@ -146,15 +216,15 @@ def _fetch_yf_price(symbol: str) -> Optional[float]:
         # returned NaN for every holding outside market hours.
         closes = hist["Close"].dropna() if not hist.empty else hist
         if len(closes):
-            return round(float(closes.iloc[-1]), 2)
+            return round(float(closes.iloc[-1]), 2), _bar_date(closes.index[-1])
         # Fallback: info dict
         info  = yf_fetch_with_retry(lambda: ticker.info)
         price = info.get("regularMarketPrice") or info.get("previousClose")
         price = float(price) if price else None
-        return round(price, 2) if price is not None and math.isfinite(price) else None
+        return (round(price, 2) if price is not None and math.isfinite(price) else None), None
     except Exception as exc:
         log.warning("Price fetch failed for %s: %s", symbol, exc)
-        return None
+        return None, None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -814,15 +884,17 @@ def _analyse_holding(
     fii_5session: float,
     dry_run:     bool = False,
     reviews:     Optional[dict] = None,
+    nifty_bar:   Optional[date] = None,
 ) -> dict:
     """
     Run all alert checks for a single holding.
 
     `reviews` is _load_live_reviews() output (canonical ticker → live HOLDING_REVIEW
     row); the CRITICAL DANGER check reads its danger values from there.
+    `nifty_bar` is the Nifty's latest session (None = lookup failed), see _is_fresh().
 
     Returns a summary dict:
-        {symbol, holding_id, current_price, pnl_pct, alerts_created: list[str]}
+        {symbol, holding_id, current_price, price_fresh, pnl_pct, alerts_created: list[str]}
     """
     from scheduler.decision import holding_danger, review_for_holding
 
@@ -835,7 +907,8 @@ def _analyse_holding(
     alerts_created: list[str] = []
 
     # ── 1. Fetch & update current price ──────────────────────────────────────
-    current_price = _fetch_current_price(symbol)
+    quote = _quote_holding(holding)
+    current_price = quote.price
 
     if current_price is not None and not dry_run:
         try:
@@ -1044,9 +1117,111 @@ def _analyse_holding(
         "symbol":         symbol,
         "holding_id":     holding_id,
         "current_price":  price,
+        "price_fresh":    _is_fresh(quote, nifty_bar),
         "pnl_pct":        round(pnl_pct, 2),
         "alerts_created": alerts_created,
     }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Stale prices (WP-041)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _today_ist() -> date:
+    return datetime.now(_IST).date()
+
+
+def _load_price_checks(client, since: date) -> list[dict]:
+    """
+    Earlier monitor runs since `since`: {run_date, price_check}. price_check is
+    None for FAILED runs and runs from before WP-041. Raises on a failed read.
+    """
+    rows = (client.table("daily_runs")
+            .select("run_date,price_check:details->output->price_check")
+            .eq("pipeline", "portfolio_monitor")
+            .gte("run_date", since.isoformat())
+            .order("created_at", desc=True)
+            .execute().data)
+    if rows is None:
+        raise RuntimeError("daily_runs read returned no data")
+    return rows
+
+
+def _unpriced_since(runs: list[dict], sessions: list[date], today: date) -> tuple[Optional[date], set[str]]:
+    """
+    (last session before today with a monitor run, holding ids no run has priced
+    since it began). An id needs _STALE_MIN_RUNS checks within that session, and
+    every check from then on, today's earlier runs included, must have failed.
+    """
+    open_days = {d.isoformat() for d in sessions if d < today}
+    session   = max((str(r["run_date"]) for r in runs if str(r["run_date"]) in open_days), default=None)
+    if session is None:
+        return None, set()
+    checks: dict[str, int] = {}
+    priced: set[str] = set()
+    for r in runs:
+        pc = r.get("price_check")
+        if str(r["run_date"]) < session or not isinstance(pc, dict):
+            continue
+        checked  = {str(i) for i in pc.get("checked") or []}
+        priced  |= checked - {str(i) for i in pc.get("unpriced") or []}
+        if str(r["run_date"]) == session:
+            for i in checked:
+                checks[i] = checks.get(i, 0) + 1
+    return date.fromisoformat(session), {
+        i for i, n in checks.items() if n >= _STALE_MIN_RUNS and i not in priced}
+
+
+def _check_stale_prices(
+    unpriced: list[dict],
+    sessions: list[date],
+    client,
+    dry_run:  bool = False,
+) -> tuple[int, list[str]]:
+    """
+    STALE_PRICE (DANGER) for each holding in `unpriced` (this run's
+    _analyse_holding results without a fresh price) that also had none in any
+    run of the last trading session. Silent unless the Nifty has traded today.
+
+    Returns (alerts created, errors). If the run history cannot be read there is
+    no alert, and the error marks the run WARNING.
+    """
+    today = _today_ist()
+    if not unpriced or not client or today not in sessions:
+        return 0, []
+    try:
+        runs = _load_price_checks(client, sessions[0])
+    except Exception as exc:
+        log.error("Stale-price check: could not read earlier runs: %s", exc)
+        return 0, [f"stale-price history: {exc}"]
+
+    session, stale = _unpriced_since(runs, sessions, today)
+    created, errors = 0, []
+    for r in unpriced:
+        holding_id, symbol = r["holding_id"], r["symbol"]
+        if str(holding_id) not in stale:
+            continue
+        if _alert_exists(client, holding_id, "STALE_PRICE"):
+            log.info("[%s] STALE_PRICE already open — suppressed (dedup)", symbol)
+            continue
+        alert_id = _create_alert(
+            client, holding_id, symbol,
+            severity   = "DANGER",
+            alert_type = "STALE_PRICE",
+            title      = f"Stale price: {symbol} has had no fresh price since before {session:%d %b %Y}",
+            detail     = (
+                f"No source gave a current price in any check on {session:%d %b %Y} or since. "
+                f"Stop and target checks are running on the stored price Rs {r['current_price']:.2f}, "
+                f"so a breach may go unseen. Check the live price and the holding's ticker."
+            ),
+            dry_run    = dry_run,
+        )
+        if alert_id:
+            created += 1
+            log.warning("[%s] STALE_PRICE: no fresh price since before %s", symbol, session)
+        else:
+            errors.append(f"{symbol}: STALE_PRICE alert not saved")
+    return created, errors
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1067,7 +1242,12 @@ def run(dry_run: bool = False) -> dict:
             "alerts_created":   int,
             "errors":           list[str],
             "duration_seconds": float,
+            "price_check":      {"checked": [holding ids], "unpriced": [holding ids]},
         }
+
+    price_check is stored in daily_runs.details.output and read back by the
+    stale-price check of later runs. A holding whose freshness could not be
+    judged (Nifty lookup failed) or whose check raised is in neither list.
     """
     t0     = time.time()
     errors: list[str] = []
@@ -1114,6 +1294,17 @@ def run(dry_run: bool = False) -> dict:
     reviews = _load_live_reviews(client)
     log.info("Live holding reviews: %d for %d holding(s)", len(reviews), len(holdings))
 
+    # ── Nifty sessions once (what counts as a fresh price, WP-041) ────────────
+    sessions: list[date] = []
+    try:
+        sessions = _nifty_sessions()
+    except Exception as exc:
+        log.error("Nifty lookup failed — stale-price check skipped: %s", exc)
+        errors.append(f"Nifty lookup: {exc}")
+    nifty_bar = sessions[-1] if sessions else None
+    price_check: dict[str, list] = {"checked": [], "unpriced": []}
+    unpriced: list[dict] = []
+
     # ── Dry run header ────────────────────────────────────────────────────────
     if dry_run:
         print("\n" + "-" * 65)
@@ -1135,7 +1326,14 @@ def run(dry_run: bool = False) -> dict:
                 fii_5session = fii_5session,
                 dry_run      = dry_run,
                 reviews      = reviews,
+                nifty_bar    = nifty_bar,
             )
+            fresh_price = result.get("price_fresh")
+            if fresh_price is not None:
+                price_check["checked"].append(holding["id"])
+            if fresh_price is False:
+                price_check["unpriced"].append(holding["id"])
+                unpriced.append(result)
             if result["current_price"] is not None:
                 prices_updated += 1
             total_alerts += len(result["alerts_created"])
@@ -1150,6 +1348,18 @@ def run(dry_run: bool = False) -> dict:
             log.error("[%s] analyse_holding failed: %s", symbol, exc)
             errors.append(f"{symbol}: {exc}")
             enriched_holdings.append(holding)   # use original on failure
+
+    # ── Holdings without a fresh price for a full session (WP-041) ────────────
+    if unpriced:
+        log.warning("No fresh price this run for %d of %d holding(s): %s", len(unpriced),
+                    len(holdings), ", ".join(r["symbol"] for r in unpriced))
+        try:
+            n_stale, stale_errors = _check_stale_prices(unpriced, sessions, client, dry_run=dry_run)
+            total_alerts += n_stale
+            errors.extend(stale_errors)
+        except Exception as exc:
+            log.error("Stale-price check failed: %s", exc)
+            errors.append(f"stale-price: {exc}")
 
     # ── Portfolio-level concentration check (P2-C) ────────────────────────────
     if len(enriched_holdings) >= 2:
@@ -1208,6 +1418,7 @@ def run(dry_run: bool = False) -> dict:
         "alerts_created":   total_alerts,
         "errors":           errors,
         "duration_seconds": duration,
+        "price_check":      price_check,
     }
 
 
