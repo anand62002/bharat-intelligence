@@ -28,6 +28,7 @@ from agents.outcome_tracker import (
     run_outcome_tracking,
     seed_pending_outcome,
 )
+from tests.fake_postgrest import FakeClient
 
 
 @pytest.fixture(autouse=True)
@@ -134,12 +135,7 @@ class TestRunOutcomeTracking:
     @patch("agents.outcome_tracker._fetch_price_on_date")
     def test_buy_hit_resolved_at_90d(self, mock_price, mock_sb):
         """A BUY rec 95 days old should be resolved at t90."""
-        mock_client = MagicMock()
-        mock_sb.return_value = mock_client
-        mock_client.table.return_value.select.return_value.execute.return_value.data = [
-            _make_mock_row(action="BUY", entry_price=2800.0, nifty_entry=22000.0)
-        ]
-        mock_client.table.return_value.update.return_value.eq.return_value.execute.return_value.data = [{}]
+        mock_sb.return_value = FakeClient({"recommendation_outcomes": [_make_mock_row(action="BUY", entry_price=2800.0, nifty_entry=22000.0)]})
 
         # Stock gained 20%, NIFTY gained 10% → alpha = +10%
         def price_side_effect(symbol, target_date, window=4):
@@ -160,12 +156,7 @@ class TestRunOutcomeTracking:
     @patch("agents.outcome_tracker._fetch_price_on_date")
     def test_buy_miss_resolved_at_90d(self, mock_price, mock_sb):
         """A BUY rec that lost >10% should be MISS."""
-        mock_client = MagicMock()
-        mock_sb.return_value = mock_client
-        mock_client.table.return_value.select.return_value.execute.return_value.data = [
-            _make_mock_row(action="BUY", entry_price=2800.0, nifty_entry=22000.0)
-        ]
-        mock_client.table.return_value.update.return_value.eq.return_value.execute.return_value.data = [{}]
+        mock_sb.return_value = FakeClient({"recommendation_outcomes": [_make_mock_row(action="BUY", entry_price=2800.0, nifty_entry=22000.0)]})
 
         def price_side_effect(symbol, target_date, window=4):
             if symbol == "^NSEI":
@@ -182,11 +173,9 @@ class TestRunOutcomeTracking:
     @patch("agents.outcome_tracker._fetch_price_on_date")
     def test_horizon_not_yet_reached_is_skipped(self, mock_price, mock_sb):
         """A rec only 30 days old should not be evaluated at t90."""
-        mock_client = MagicMock()
-        mock_sb.return_value = mock_client
         # rec_date = 30 days ago — too early for t90
         row = _make_mock_row(rec_date=date.today() - timedelta(days=30))
-        mock_client.table.return_value.select.return_value.execute.return_value.data = [row]
+        mock_sb.return_value = FakeClient({"recommendation_outcomes": [row]})
 
         mock_price.return_value = 3000.0
 
@@ -198,9 +187,7 @@ class TestRunOutcomeTracking:
     @patch("agents.outcome_tracker._supabase")
     def test_empty_table_returns_zero_stats(self, mock_sb):
         """Empty recommendation_outcomes table — no work done."""
-        mock_client = MagicMock()
-        mock_sb.return_value = mock_client
-        mock_client.table.return_value.select.return_value.execute.return_value.data = []
+        mock_sb.return_value = FakeClient({"recommendation_outcomes": []})
 
         result = run_outcome_tracking(dry_run=False)
 
@@ -212,30 +199,19 @@ class TestRunOutcomeTracking:
     @patch("agents.outcome_tracker._fetch_price_on_date")
     def test_dry_run_does_not_write_to_db(self, mock_price, mock_sb):
         """Dry run should not call client.update()."""
-        mock_client = MagicMock()
-        mock_sb.return_value = mock_client
-        mock_client.table.return_value.select.return_value.execute.return_value.data = [
-            _make_mock_row()
-        ]
+        mock_sb.return_value = FakeClient({"recommendation_outcomes": [_make_mock_row()]})
         mock_price.return_value = 3000.0
 
         run_outcome_tracking(dry_run=True)
 
-        # In dry_run mode the preview client is used for reads but NOT for writes
-        # The update should not be called on the main client (which is None in dry_run)
-        # Since mock_sb is still called once for the preview read, just verify update
-        # was not called with the update path in dry_run
-        # (In dry_run=True, client=None so update path is never reached)
-        pass  # covered by the logic itself — no assertion needed; test verifies no exception
+        assert mock_sb.return_value.writes == []
 
     @patch("agents.outcome_tracker._supabase")
     @patch("agents.outcome_tracker._fetch_price_on_date")
     def test_already_resolved_outcome_not_overwritten(self, mock_price, mock_sb):
         """A row where outcome_t90 is already HIT should not be re-evaluated."""
-        mock_client = MagicMock()
-        mock_sb.return_value = mock_client
         row = _make_mock_row(outcome_t90="HIT")
-        mock_client.table.return_value.select.return_value.execute.return_value.data = [row]
+        mock_sb.return_value = FakeClient({"recommendation_outcomes": [row]})
 
         mock_price.return_value = 3000.0
 
@@ -316,17 +292,13 @@ class TestSplitAdjustedOutcomes:
     """Entry stored at 2800, 2-for-1 split later, adjusted price flat at 1400."""
 
     def _run(self, job, monkeypatch, row, stock=1400.0, nifty=22000.0):
-        client = MagicMock()
-        q = client.table.return_value.select.return_value
-        q.execute.return_value.data = [row]
-        q.or_.return_value.execute.return_value.data = [row]
+        client = FakeClient({"recommendation_outcomes": [row]})
         prices = {"^NSEI": nifty, "RELIANCE.NS": stock}
         monkeypatch.setattr(ot, "_supabase", lambda: client)
         monkeypatch.setattr(ot, "_fetch_price_on_date", lambda s, d, window=4: prices[s])
         monkeypatch.setattr(ot, "_batch_current_prices", lambda syms: prices)
         result = job(dry_run=False)
-        writes = [c.args[0] for c in client.table.return_value.update.call_args_list]
-        return result, writes
+        return result, [values for _op, _table, values, _ids in client.writes]
 
     def test_t90_flat_split_is_zero_not_minus_fifty(self, monkeypatch, splits):
         splits["RELIANCE.NS"] = 2.0
@@ -377,17 +349,14 @@ def test_retired_code_measures_from_the_real_price_and_keeps_the_stored_entry(mo
     """WP-040: entries stored under a dead code are its last price, repeated."""
     row = {**_make_mock_row(symbol="522275.BO", entry_price=200.0), "outcome_t30": "PENDING"}
     for job in (run_outcome_tracking, ot.run_forward_polling):
-        client = MagicMock()
-        t = client.table.return_value
-        t.select.return_value.execute.return_value.data = [dict(row)]
-        t.select.return_value.or_.return_value.execute.return_value.data = [dict(row)]
+        client = FakeClient({"recommendation_outcomes": [row]})
         monkeypatch.setattr(ot, "_supabase", lambda: client)
         monkeypatch.setattr(ot, "_fetch_price_on_date",
                             lambda s, d, window=4: 100.0 if s == "GVT&D.NS" else 22000.0)
         monkeypatch.setattr(ot, "_batch_current_prices",
                             lambda syms: {"GVT&D.NS": 100.0, ot.NIFTY_SYMBOL: 22000.0})
         job()
-        writes = [c.args[0] for c in t.update.call_args_list]
+        writes = [values for _op, _table, values, _ids in client.writes]
         assert writes and not any("entry_price" in w for w in writes)
         w = writes[-1]
         got = w.get("price_t90", w.get("price_live"))
@@ -400,3 +369,105 @@ def test_retired_code_without_a_price_stays_unresolved(monkeypatch):
     monkeypatch.setattr(ot, "_fetch_price_on_date", lambda *a, **k: None)
     assert ot._entry_for_returns("522275.BO", "GVT&D.NS", date(2026, 12, 1), 200.0) is None
     assert ot._entry_for_returns("TCS.NS", "TCS.NS", date(2026, 12, 1), 200.0) == 200.0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WP-032: reads past the 1,000-row cap, and nothing written on a partial read
+# ─────────────────────────────────────────────────────────────────────────────
+
+OUTCOMES = "recommendation_outcomes"
+
+
+def _rows(n, **kw):
+    """n calls with different entry prices, so each needs its own update."""
+    return [{**_make_mock_row(rec_id=f"r{i}", entry_price=1000.0 + i, **kw), "id": f"{i:06d}"}
+            for i in range(n)]
+
+
+def _wire(monkeypatch, client, price=1500.0):
+    """No network; returns the list of (symbol, date) price lookups."""
+    calls = []
+
+    def fetch(sym, d, window=4):
+        calls.append((sym, d))
+        return 22000.0 if sym == ot.NIFTY_SYMBOL else price
+    monkeypatch.setattr(ot, "_supabase", lambda: client)
+    monkeypatch.setattr(ot, "_fetch_price_on_date", fetch)
+    monkeypatch.setattr(ot, "_batch_current_prices",
+                        lambda syms: {s: 22000.0 if s == ot.NIFTY_SYMBOL else price for s in syms})
+    return calls
+
+
+def test_tracker_resolves_every_row_past_the_cap(monkeypatch):
+    client = FakeClient({OUTCOMES: _rows(2500)})
+    calls = _wire(monkeypatch, client)
+    result = run_outcome_tracking(dry_run=False)
+    assert result["tracked"] == result["updated"] == 2500 and result["errors"] == []
+    assert not [r for r in client.tables[OUTCOMES] if r["outcome_t90"] == "PENDING"]
+    assert len(calls) == 2              # one stock price, one Nifty price for the shared date
+
+
+def test_poller_updates_every_pending_row_past_the_cap(monkeypatch):
+    rows = _rows(2500, rec_date=date.today() - timedelta(days=40))
+    client = FakeClient({OUTCOMES: rows + [{**_make_mock_row(outcome_t90="HIT"), "id": "x"}]})
+    calls = _wire(monkeypatch, client)
+    result = ot.run_forward_polling(dry_run=False)
+    assert result["polled"] == result["live_updated"] == result["t30_resolved"] == 2500
+    *pending, resolved = client.tables[OUTCOMES]
+    assert all(r["price_live"] == 1500.0 and r["outcome_t30"] for r in pending)
+    assert "price_live" not in resolved
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("job", [run_outcome_tracking, ot.run_forward_polling])
+def test_a_failed_page_writes_nothing(monkeypatch, job):
+    client = FakeClient({OUTCOMES: _rows(2500)})
+    client.fail[OUTCOMES] = 2
+    _wire(monkeypatch, client)
+    result = job(dry_run=False)
+    assert client.writes == [] and "connection reset" in result["errors"][0]
+
+
+def test_poller_writes_copies_of_a_call_in_one_request(monkeypatch):
+    """22 copies used to be 22 updates and 44 price lookups."""
+    row = {**_make_mock_row(rec_date=date.today() - timedelta(days=40)), "entry_price": None}
+    client = FakeClient({OUTCOMES: [{**row, "id": f"{i:03d}"} for i in range(22)]})
+    calls = _wire(monkeypatch, client)
+    result = ot.run_forward_polling(dry_run=False)
+    assert result["live_updated"] == 22
+    backfill, live = client.writes
+    assert backfill[2] == {"entry_price": 1500.0} and len(backfill[3]) == 22
+    assert live[2]["return_live"] == 0.0 and len(live[3]) == 22
+    assert len(calls) == 3              # entry date, t+30, Nifty at t+30
+
+
+def test_poller_splits_large_writes_and_counts_only_what_was_written(monkeypatch):
+    row = _make_mock_row(rec_date=date.today() - timedelta(days=5))
+    client = FakeClient({OUTCOMES: [{**row, "id": f"{i:03d}"} for i in range(250)]})
+    _wire(monkeypatch, client)
+    assert ot.run_forward_polling(dry_run=False)["live_updated"] == 250
+    assert [len(ids) for *_, ids in client.writes] == [100, 100, 50]
+
+    client.fail_writes = True
+    result = ot.run_forward_polling(dry_run=False)
+    assert result["live_updated"] == 0 and len(result["errors"]) == 3
+    assert "update of 100 rows failed" in result["errors"][0]
+
+
+def test_readers_behind_the_dashboard_see_every_row(monkeypatch):
+    votes = {"technical": {"signal": "BUY", "score": 60}}
+    extra = {"agent_signals": votes, "alpha_t90": 0.01, "alpha_live": 0.02, "return_live": 0.02,
+             "days_live": 95}
+    client = FakeClient({OUTCOMES: [{**r, **extra} for r in _rows(1500, outcome_t90="HIT")]
+                         + [{**r, **extra, "id": f"p{i:05d}"} for i, r in enumerate(_rows(1200))]})
+    monkeypatch.setattr(ot, "_supabase", lambda: client)
+    assert ot.run_attribution_analysis()[0]["signal_count"] == 1500       # resolved only
+    assert ot.run_live_attribution()[0]["signal_count"] == 2700
+    summary = ot.get_live_performance_summary()
+    assert (summary["total_open"], summary["total_resolved"]) == (1200, 1500)
+
+
+def test_scorecard_counts_every_row(monkeypatch, capsys):
+    monkeypatch.setattr(ot, "_supabase", lambda: FakeClient({OUTCOMES: _rows(2500)}))
+    ot._print_accuracy_report()
+    assert "Total tracked recommendations: 2500" in capsys.readouterr().out

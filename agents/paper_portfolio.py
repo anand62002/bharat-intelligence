@@ -52,6 +52,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from data.db_paging import fetch_all  # noqa: E402
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Constants
 # ─────────────────────────────────────────────────────────────────────────────
@@ -61,6 +63,7 @@ DEFAULT_ALLOCATION_INR = 5_000
 DEFAULT_STOPLOSS_PCT   = 0.15          # 15% below entry if no stoploss in rec
 DEFAULT_TARGET_PCT     = 0.40          # 40% above entry if no target in rec
 HORIZON_DAYS           = 90            # calendar days before forced exit
+MAX_ENTRY_AGE_DAYS     = 5             # oldest rec to open; covers a few missed daily runs
 PRICE_WINDOW           = 4             # ±days for historical price lookup
 
 # Map position_label substring → INR allocation
@@ -316,12 +319,17 @@ def _drop_holding_reviews(recs: list[dict]) -> tuple[list[dict], int]:
     return kept, len(recs) - len(kept)
 
 
-def open_new_positions(client, dry_run: bool = True) -> dict:
+def open_new_positions(client, dry_run: bool = True, backfill: bool = False) -> dict:
     """
     Open paper positions for BUY recs that don't have a position yet.
 
-    Fetches all BUY recommendations, finds ones without a corresponding
-    paper_portfolio_positions row, and opens them.
+    Only recs from the last MAX_ENTRY_AGE_DAYS count. A position is entered at the
+    rec's own date and price, so opening an older one books a move that is already
+    known; before WP-032 that happened when an earlier position in the same stock
+    closed. backfill=True (CLI only) lifts the limit.
+
+    If either read fails nothing is opened: a partial list of existing positions
+    would open the same call again.
 
     Returns: { opened: int, skipped: int, errors: list[str] }
     """
@@ -331,33 +339,29 @@ def open_new_positions(client, dry_run: bool = True) -> dict:
     opened  = 0
     skipped = 0
 
-    # Fetch all BUY recs
+    def _buy_recs():
+        q = (client.table("recommendations")
+             .select("id,symbol,action,entry_low,entry_high,target,stoploss,"
+                     "created_at,position_label,metadata")
+             .eq("action", "BUY"))
+        since = today - timedelta(days=MAX_ENTRY_AGE_DAYS)
+        return q if backfill else q.gte("created_at", since.isoformat())
+
     try:
-        recs = (
-            client.table("recommendations")
-            .select("id,symbol,action,entry_low,entry_high,target,stoploss,"
-                    "created_at,position_label,metadata,agent_signals")
-            .in_("action", ["BUY"])
-            .order("created_at", desc=False)
-            .execute()
-            .data or []
-        )
+        recs = fetch_all(_buy_recs)
+        recs.sort(key=lambda r: str(r.get("created_at") or ""))      # oldest call wins a symbol
     except Exception as exc:
         log.error("Failed to fetch recommendations: %s", exc)
         return {"opened": 0, "skipped": 0, "errors": [str(exc)]}
 
     if not recs:
-        log.info("No BUY recommendations found")
+        log.info("No BUY recommendations to consider")
         return {"opened": 0, "skipped": 0, "errors": []}
 
     # Fetch existing paper position rec_ids + open symbols (for symbol-level dedup)
     try:
-        existing_rows = (
-            client.table("paper_portfolio_positions")
-            .select("rec_id,symbol,status")
-            .execute()
-            .data or []
-        )
+        existing_rows = fetch_all(lambda: client.table("paper_portfolio_positions")
+                                  .select("id,rec_id,symbol,status"))
         existing_rec_ids: set[str] = {
             str(r["rec_id"]) for r in existing_rows if r.get("rec_id")
         }
@@ -367,14 +371,14 @@ def open_new_positions(client, dry_run: bool = True) -> dict:
             if r.get("status") == "OPEN" and r.get("symbol")
         }
     except Exception as exc:
-        log.warning("Could not fetch existing positions: %s — assuming none", exc)
-        existing_rec_ids = set()
-        open_symbols = set()
+        log.error("Could not read existing positions: %s — opening nothing", exc)
+        return {"opened": 0, "skipped": 0,
+                "errors": [f"existing positions unreadable, nothing opened: {exc}"]}
 
     log.info(
-        "BUY recs: %d total, %d already have positions, %d open symbols, %d to process",
-        len(recs), len(existing_rec_ids), len(open_symbols),
-        len(recs) - len(existing_rec_ids),
+        "BUY recs: %d considered, %d without a position; %d open symbols",
+        len(recs), sum(1 for r in recs if str(r.get("id", "")) not in existing_rec_ids),
+        len(open_symbols),
     )
 
     # ADR-007 / WP-004: holdings reviews are not entry calls. Keeping them out
@@ -510,13 +514,8 @@ def update_open_positions(client, dry_run: bool = True) -> dict:
 
     # Fetch OPEN positions
     try:
-        positions = (
-            client.table("paper_portfolio_positions")
-            .select("*")
-            .eq("status", "OPEN")
-            .execute()
-            .data or []
-        )
+        positions = fetch_all(lambda: client.table("paper_portfolio_positions")
+                              .select("*").eq("status", "OPEN"))
     except Exception as exc:
         log.error("Failed to fetch open positions: %s", exc)
         return {"updated": 0, "closed": 0, "errors": [str(exc)], "closed_details": []}
@@ -679,21 +678,13 @@ def _cost(p: dict) -> float:
     return c if c > 0 else (_safe_float(p.get("allocation_inr")) or 0)
 
 
-_PNL_COLS = ("status,entry_price,quantity,allocation_inr,current_value,unrealized_pnl,"
+_PNL_COLS = ("id,status,entry_price,quantity,allocation_inr,current_value,unrealized_pnl,"
              "realized_pnl,alpha_pct,entry_date,exit_date,nifty_entry,nifty_exit")
 
 
 def _all_positions(client) -> list[dict]:
-    """Every position, paginated past PostgREST's 1,000-row default cap."""
-    rows: list[dict] = []
-    off = 0
-    while True:
-        page = (client.table("paper_portfolio_positions").select(_PNL_COLS)
-                .order("entry_date").range(off, off + 999).execute().data or [])
-        rows += page
-        if len(page) < 1000:
-            return rows
-        off += 1000
+    """Every position, open and closed."""
+    return fetch_all(lambda: client.table("paper_portfolio_positions").select(_PNL_COLS))
 
 
 def compute_pnl_metrics(positions: list[dict], nifty_now: Optional[float],
@@ -825,14 +816,9 @@ def get_portfolio_summary(client) -> dict:
     Fetches open positions + latest snapshot + closed P&L stats.
     """
     try:
-        open_positions = (
-            client.table("paper_portfolio_positions")
-            .select("*")
-            .eq("status", "OPEN")
-            .order("entry_date", desc=True)
-            .execute()
-            .data or []
-        )
+        open_positions = fetch_all(lambda: client.table("paper_portfolio_positions")
+                                   .select("*").eq("status", "OPEN"))
+        open_positions.sort(key=lambda p: str(p.get("entry_date") or ""), reverse=True)
     except Exception as exc:
         log.error("Failed to fetch open positions: %s", exc)
         open_positions = []
@@ -906,7 +892,7 @@ def run_paper_portfolio(dry_run: bool = True, backfill: bool = False) -> dict:
     - update_open_positions: refreshes prices, handles exits
     - save_daily_snapshot: upserts today's portfolio-level metrics
 
-    Set backfill=True on first run to process all historical BUY recs.
+    Set backfill=True to open BUY recs of any age, not just recent ones.
     """
     client = _supabase()
     if client is None:
@@ -915,7 +901,7 @@ def run_paper_portfolio(dry_run: bool = True, backfill: bool = False) -> dict:
 
     log.info("=== Paper Portfolio run (dry_run=%s, backfill=%s) ===", dry_run, backfill)
 
-    open_result   = open_new_positions(client, dry_run=dry_run)
+    open_result   = open_new_positions(client, dry_run=dry_run, backfill=backfill)
     update_result = update_open_positions(client, dry_run=dry_run)
     snapshot      = save_daily_snapshot(client, dry_run=dry_run) if not dry_run else {}
 

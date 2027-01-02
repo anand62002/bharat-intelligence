@@ -22,8 +22,10 @@ from scripts.weekly_audit import (
     check_daily_runs,
     check_alpha_live_coverage,
     check_discovery_runs,
+    check_outcome_seeder,
     run_audit,
 )
+from tests.fake_postgrest import FakeClient
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -149,36 +151,40 @@ class TestCheckDailyRuns:
 class TestCheckAlphaLiveCoverage:
     def test_pass_on_good_coverage(self):
         # total: 10, null_alpha: 2 → 80% covered → PASS
-        all_rows = [{"id": i, "alpha_live": 0.5 if i < 8 else None} for i in range(10)]
-        null_rows = [r for r in all_rows if r["alpha_live"] is None]
+        rows = [{"alpha_live": 0.5 if i < 8 else None, "entry_price": 100.0,
+                 "rec_date": date.today().isoformat()} for i in range(10)]
+        result = check_alpha_live_coverage(FakeClient({"recommendation_outcomes": rows}))
+        assert result["status"] == PASS
 
-        client = MagicMock()
-
-        def _table(name):
-            m = MagicMock()
-            chain_all = MagicMock()
-            chain_all.execute.return_value = MagicMock(data=all_rows)
-            chain_all.gte.return_value = chain_all
-            chain_all.select.return_value = chain_all
-
-            chain_null = MagicMock()
-            chain_null.execute.return_value = MagicMock(data=null_rows)
-            chain_null.gte.return_value = chain_null
-            chain_null.is_.return_value = chain_null
-            chain_null.select.return_value = chain_null
-            chain_null.not_.return_value = chain_null
-
-            m.select.return_value = chain_all
-            return m
-
-        client.table.side_effect = _table
-        result = check_alpha_live_coverage(client)
-        assert result["status"] in (PASS, WARN)
+    def test_counts_every_row_past_the_cap(self):
+        rows = [{"alpha_live": 0.5 if i < 1000 else None, "entry_price": 100.0,
+                 "rec_date": date.today().isoformat()} for i in range(2500)]
+        result = check_alpha_live_coverage(FakeClient({"recommendation_outcomes": rows}))
+        assert result["detail"].startswith("1000/2500")
 
     def test_warn_on_no_outcomes(self):
         client = _make_client({"recommendation_outcomes": []})
         result = check_alpha_live_coverage(client)
         assert result["status"] == WARN
+
+
+class TestCheckOutcomeSeeder:
+    """WP-032: it read a column the table does not have, and counted copies as coverage."""
+
+    def _check(self, seeded):
+        today = date.today().isoformat()
+        recs = [{"id": f"r{i}", "action": "BUY", "created_at": today} for i in range(10)]
+        outcomes = [{"rec_id": i, "rec_date": today} for i in seeded]
+        return check_outcome_seeder(FakeClient({"recommendations": recs,
+                                                "recommendation_outcomes": outcomes}))
+
+    def test_all_seeded(self):
+        r = self._check([f"r{i}" for i in range(10)])
+        assert (r["status"], r["outcomes_7d"]) == (PASS, 10)
+
+    def test_copies_of_other_calls_are_not_coverage(self):
+        r = self._check(["r0", "r0", "r1"] + ["old"] * 50)
+        assert (r["status"], r["outcomes_7d"]) == (WARN, 2)
 
 
 # ──────────────────────────────────────────────────────────────────────────────

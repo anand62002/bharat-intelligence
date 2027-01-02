@@ -878,3 +878,31 @@
   rollback: "Revert the PR and re-pin the previous ticker."
   effort_hours: 2
   metric: "Reliability: no open holding with a stale price or a missing review."
+
+- id: WP-032
+  title: "Page every outcome and paper-book read; fail closed so rows are never re-seeded"
+  adr: ADR-005
+  why: "PostgREST returns at most 1,000 rows per request. The outcome seeder, outcome tracker and forward poller read without paging: about 200 duplicate outcome rows are added per day, recommendations beyond the oldest 1,000 are never seeded, and only 1,000 pending rows are resolved."
+  depends_on: []
+  risk: medium
+  autonomy: review
+  model: claude-sonnet-5-5
+  touches: [data/db_paging.py, agents/rec_outcome_seeder.py, agents/outcome_tracker.py, agents/paper_portfolio.py, api/main.py, scripts/weekly_audit.py, tests/]
+  db_migration: null
+  prod_data_change: "None run by hand. After deploy the scheduled jobs will seed the recommendations they have been missing and resolve overdue horizons."
+  steps:
+    - "Add data/db_paging.py: fetch_all(build_query, page=1000), ordered by a unique column so pages are stable."
+    - "rec_outcome_seeder.run_seeder: page both the recommendations read and the existing rec_id read. If the existing-row read fails, return an error and seed nothing (today it logs 'will seed all'). Same paging in print_coverage_report."
+    - "outcome_tracker: page run_outcome_tracking, run_forward_polling, the two attribution reads, the live-summary read and the scorecard read."
+    - "api/main.py: page the recommendation_outcomes reads behind /api/performance/*."
+    - "paper_portfolio.open_new_positions: page both reads; if the existing-positions read fails, open nothing and report the error (today: 'assuming none')."
+    - "weekly_audit: page check_alpha_live_coverage."
+    - "Tests with a fake client that caps responses at 1,000 rows: 2,500 recommendations with outcomes -> 0 seeded; tracker and poller see every row; read failure -> nothing written."
+  acceptance:
+    - "pytest tests/test_rec_outcome_seeder.py tests/test_outcome_tracker.py tests/test_paper_portfolio.py passes, including the 1,000-cap tests"
+    - "NEEDS-PROD: on the second 06:55 run after deploy, daily_runs rec_outcome_seeder details.output.seeded is about the number of new recommendations (not ~200) and the count of rows minus distinct rec_id stops growing"
+    - "NEEDS-PROD: no recommendation older than one day is without an outcome row"
+  tests: [tests/test_rec_outcome_seeder.py, tests/test_outcome_tracker.py, tests/test_paper_portfolio.py]
+  rollback: "Revert the PR; rows seeded or resolved meanwhile are correct and can stay."
+  effort_hours: 4
+  metric: "Decision quality: calibrated beat-Nifty rate computed on a complete, non-growing-duplicate table. Known by rows minus distinct rec_id staying flat."
