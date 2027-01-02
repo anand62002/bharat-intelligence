@@ -227,9 +227,11 @@ Stock analysis/
 │   │                           # STALE_PRICE (DANGER, WP-041): no fresh price in this run nor in any run of the last
 │   │                           #   session (≥2 runs checked it, none since priced it), only when the Nifty has a bar today.
 │   │                           #   Fresh = NSE answered, or the yfinance bar is not older than the Nifty's latest; the undated
-│   │                           #   info-dict price is not. Each run's return value carries price_check {checked, unpriced}
-│   │                           #   (holding ids) → daily_runs.details.output, which later runs read back. Nifty or daily_runs
-│   │                           #   read fails → no alert, run WARNING. yf_symbol is tried only when symbol has no price.
+│   │                           #   info-dict price is not. Each run's return value carries price_check {checked, unpriced,
+│   │                           #   yfinance (holding ids), nifty_bar} → daily_runs.details.output, which later runs read back;
+│   │                           #   a yfinance price clears a session only if nifty_bar had reached it. Nifty or daily_runs
+│   │                           #   read fails → no alert, run WARNING. yf_symbol is tried only when symbol has no price,
+│   │                           #   and used only when fresh.
 │   ├── alert_resolver.py       # (2026-12-16) daily 19:45 IST: resolves portfolio_alerts that no
 │   │                           #   longer describe anything live (nothing set resolved=true before —
 │   │                           #   9,850 open rows). First match: HOLDING_CLOSED > SUPERSEDED (newer

@@ -151,20 +151,25 @@ def _quote_symbol(symbol: str) -> Quote:
     return Quote(price, source, bar if source == "yfinance" else None)
 
 
-def _quote_holding(holding: dict) -> Quote:
+def _quote_holding(holding: dict, nifty_bar: Optional[date]) -> Quote:
     """
     Price a holding by its symbol; only when that returns nothing, by its stored
-    yf_symbol (if that is a different ticker).
+    yf_symbol (if that is a different ticker). The second price is used only when
+    it is fresh: an old one would replace a newer stored price in the stop check.
     """
     from data.symbol_map import resolve_yf
     symbol = holding["symbol"]
     quote  = _quote_symbol(symbol)
     alt    = holding.get("yf_symbol")
     if quote.price is None and alt and resolve_yf(alt) != resolve_yf(symbol):
-        quote = _quote_symbol(alt)
-        if quote.price is not None:
+        alt_quote = _quote_symbol(alt)
+        if _is_fresh(alt_quote, nifty_bar):
             log.warning("[%s] priced by its yf_symbol %s — the symbol itself returned no price",
                         symbol, alt)
+            return alt_quote
+        if alt_quote.price is not None:
+            log.warning("[%s] price from its yf_symbol %s ignored — not known to be current (bar %s)",
+                        symbol, alt, alt_quote.bar_date)
     return quote
 
 
@@ -894,7 +899,8 @@ def _analyse_holding(
     `nifty_bar` is the Nifty's latest session (None = lookup failed), see _is_fresh().
 
     Returns a summary dict:
-        {symbol, holding_id, current_price, price_fresh, pnl_pct, alerts_created: list[str]}
+        {symbol, holding_id, current_price, price_fresh, price_source, pnl_pct,
+         alerts_created: list[str]}
     """
     from scheduler.decision import holding_danger, review_for_holding
 
@@ -907,7 +913,7 @@ def _analyse_holding(
     alerts_created: list[str] = []
 
     # ── 1. Fetch & update current price ──────────────────────────────────────
-    quote = _quote_holding(holding)
+    quote = _quote_holding(holding, nifty_bar)
     current_price = quote.price
 
     if current_price is not None and not dry_run:
@@ -1118,6 +1124,7 @@ def _analyse_holding(
         "holding_id":     holding_id,
         "current_price":  price,
         "price_fresh":    _is_fresh(quote, nifty_bar),
+        "price_source":   quote.source,
         "pnl_pct":        round(pnl_pct, 2),
         "alerts_created": alerts_created,
     }
@@ -1150,26 +1157,36 @@ def _load_price_checks(client, since: date) -> list[dict]:
 def _unpriced_since(runs: list[dict], sessions: list[date], today: date) -> tuple[Optional[date], set[str]]:
     """
     (last session before today with a monitor run, holding ids no run has priced
-    since it began). An id needs _STALE_MIN_RUNS checks within that session, and
-    every check from then on, today's earlier runs included, must have failed.
+    since it began). An id needs _STALE_MIN_RUNS unpriced checks within that
+    session and no price from then on, today's earlier runs included.
+
+    A yfinance price counts only if that run's Nifty bar had reached the session.
+    At 09:15 the Nifty may still show the day before, and a stock bar from that
+    day says nothing about this session: the run is then ignored, neither for nor
+    against. NSE quotes always count, and so does every price in a row without
+    the nifty_bar / yfinance fields.
     """
     open_days = {d.isoformat() for d in sessions if d < today}
     session   = max((str(r["run_date"]) for r in runs if str(r["run_date"]) in open_days), default=None)
     if session is None:
         return None, set()
-    checks: dict[str, int] = {}
+    failed: dict[str, int] = {}
     priced: set[str] = set()
     for r in runs:
         pc = r.get("price_check")
         if str(r["run_date"]) < session or not isinstance(pc, dict):
             continue
-        checked  = {str(i) for i in pc.get("checked") or []}
-        priced  |= checked - {str(i) for i in pc.get("unpriced") or []}
+        checked, unpriced, by_yf = (
+            {str(i) for i in pc.get(k) or []} for k in ("checked", "unpriced", "yfinance"))
+        got = checked - unpriced
+        if pc.get("nifty_bar") and str(pc["nifty_bar"]) < session:
+            got -= by_yf
+        priced |= got
         if str(r["run_date"]) == session:
-            for i in checked:
-                checks[i] = checks.get(i, 0) + 1
+            for i in unpriced:
+                failed[i] = failed.get(i, 0) + 1
     return date.fromisoformat(session), {
-        i for i, n in checks.items() if n >= _STALE_MIN_RUNS and i not in priced}
+        i for i, n in failed.items() if n >= _STALE_MIN_RUNS and i not in priced}
 
 
 def _check_stale_prices(
@@ -1242,12 +1259,15 @@ def run(dry_run: bool = False) -> dict:
             "alerts_created":   int,
             "errors":           list[str],
             "duration_seconds": float,
-            "price_check":      {"checked": [holding ids], "unpriced": [holding ids]},
+            "price_check":      {"checked": [ids], "unpriced": [ids], "yfinance": [ids],
+                                 "nifty_bar": "YYYY-MM-DD" | None},
         }
 
     price_check is stored in daily_runs.details.output and read back by the
-    stale-price check of later runs. A holding whose freshness could not be
-    judged (Nifty lookup failed) or whose check raised is in neither list.
+    stale-price check of later runs: holding ids judged, without a fresh price,
+    and priced by yfinance (the rest by NSE), with the Nifty's latest session.
+    A holding whose freshness could not be judged (Nifty lookup failed) or whose
+    check raised is in none of the lists.
     """
     t0     = time.time()
     errors: list[str] = []
@@ -1302,7 +1322,8 @@ def run(dry_run: bool = False) -> dict:
         log.error("Nifty lookup failed — stale-price check skipped: %s", exc)
         errors.append(f"Nifty lookup: {exc}")
     nifty_bar = sessions[-1] if sessions else None
-    price_check: dict[str, list] = {"checked": [], "unpriced": []}
+    price_check: dict = {"checked": [], "unpriced": [], "yfinance": [],
+                         "nifty_bar": nifty_bar.isoformat() if nifty_bar else None}
     unpriced: list[dict] = []
 
     # ── Dry run header ────────────────────────────────────────────────────────
@@ -1334,6 +1355,8 @@ def run(dry_run: bool = False) -> dict:
             if fresh_price is False:
                 price_check["unpriced"].append(holding["id"])
                 unpriced.append(result)
+            elif fresh_price and result.get("price_source") == "yfinance":
+                price_check["yfinance"].append(holding["id"])
             if result["current_price"] is not None:
                 prices_updated += 1
             total_alerts += len(result["alerts_created"])

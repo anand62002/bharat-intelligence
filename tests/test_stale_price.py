@@ -98,9 +98,14 @@ def holding(hid="h1", symbol="AAA", yf_symbol=None, **kw):
             "target_price": None, **kw}
 
 
-def run_row(day, checked=("h1",), unpriced=("h1",), **kw):
+def price_check(checked=("h1",), unpriced=("h1",), yfinance=(), nifty_bar=MON):
+    return {"checked": list(checked), "unpriced": list(unpriced), "yfinance": list(yfinance),
+            "nifty_bar": nifty_bar.isoformat() if nifty_bar else None}
+
+
+def run_row(day, checked=("h1",), unpriced=("h1",), yfinance=(), bar=None, **kw):
     return {"pipeline": "portfolio_monitor", "run_date": day.isoformat(), "status": "OK",
-            "details": {"output": {"price_check": {"checked": list(checked), "unpriced": list(unpriced)}}},
+            "details": {"output": {"price_check": price_check(checked, unpriced, yfinance, bar or day)}},
             **kw}
 
 
@@ -163,7 +168,7 @@ def test_only_the_unpriced_holding_alerts(market, monkeypatch):
     db = FakeDB([holding(), holding("h2", "BBB")], both)
     out = run(monkeypatch, db)
     assert [a["holding_id"] for a in db.stale] == ["h1"]
-    assert out["price_check"] == {"checked": ["h1", "h2"], "unpriced": ["h1"]}
+    assert out["price_check"] == price_check(["h1", "h2"], ["h1"])
 
 
 def test_special_saturday_session_alerts(market, monkeypatch):
@@ -196,6 +201,16 @@ def test_sessions_come_from_the_nifty_so_a_holiday_is_skipped(market, monkeypatc
     pytest.param([run_row(FRI, checked=("h9",), unpriced=("h9",))] * 4, id="holding added today"),
     pytest.param([run_row(FRI)] * 4 + [run_row(SAT, unpriced=())], id="priced since, at the weekend"),
     pytest.param([run_row(FRI)] * 4 + [run_row(MON, unpriced=())], id="priced earlier today"),
+    pytest.param([run_row(FRI)] * 4 + [run_row(SAT, unpriced=(), yfinance=["h1"], bar=FRI)],
+                 id="yfinance has the session's close at the weekend"),
+    pytest.param([run_row(FRI)] * 4 + [run_row(MON, unpriced=(), yfinance=["h1"], bar=FRI)],
+                 id="yfinance has the session's close before today's Nifty bar"),
+    pytest.param([run_row(FRI)] * 3 + [run_row(FRI, unpriced=(), bar=THU)], id="NSE answered before the Nifty bar"),
+    pytest.param([run_row(FRI)] * 3 + [run_row(FRI, unpriced=(), yfinance=["h1"])], id="yfinance priced in the session"),
+    pytest.param([run_row(FRI)] + [run_row(FRI, unpriced=(), yfinance=["h1"], bar=THU)] * 3,
+                 id="runs before the Nifty bar are not held against it"),
+    pytest.param([run_row(FRI)] * 3 + [{"pipeline": "portfolio_monitor", "run_date": FRI.isoformat(), "details": {
+        "output": {"price_check": {"checked": ["h1"], "unpriced": []}}}}], id="priced, row without the new fields"),
     pytest.param([run_row(THU)] * 4 + [run_row(FRI, unpriced=())] * 4, id="older session, since recovered"),
     pytest.param([run_row(MON)] * 3, id="only today's runs"),
     pytest.param([run_row(FRI, pipeline="target_updater")] * 4, id="another job's rows"),
@@ -204,7 +219,7 @@ def test_no_alert_without_a_full_unpriced_session(market, monkeypatch, runs):
     db = FakeDB([holding()], runs)
     out = run(monkeypatch, db)
     assert db.stale == [] and out["errors"] == []
-    assert out["price_check"] == {"checked": ["h1"], "unpriced": ["h1"]}
+    assert out["price_check"] == price_check()
 
 
 @pytest.mark.parametrize("today,sessions", [
@@ -230,13 +245,57 @@ def test_yahoo_outage_leaves_no_alert_and_no_evidence(market, monkeypatch):
     out = run(monkeypatch, db)
     assert db.stale == [] and out["errors"] == ["Nifty lookup: yahoo down"]
     # h1 cannot be judged, so this run may not count against it later
-    assert out["price_check"] == {"checked": ["h2"], "unpriced": []}
+    assert out["price_check"] == price_check(["h2"], [], nifty_bar=None)
     assert out["holdings_checked"] == 2
 
 
 def test_alert_that_cannot_be_saved_shows_in_the_run(market, monkeypatch):
     db = FakeDB([holding()], FULL_SESSION, fail={"portfolio_alerts"})
     assert run(monkeypatch, db)["errors"] == ["AAA: STALE_PRICE alert not saved"]
+
+
+# ── the Nifty's bar for the day comes late ────────────────────────────────────
+
+def _replay(market, monkeypatch, bar_at_open):
+    """
+    The stock's last bar is Monday 4 Jan and NSE is silent. Runs the job four times
+    a day, Mon to Wed; returns {(day, run number)} that raised an alert. With
+    bar_at_open=False the first run of each day sees no Nifty bar for that day.
+    """
+    days = [MON, MON + timedelta(days=1), MON + timedelta(days=2)]
+    market.yf["AAA"] = (99.0, MON)
+    db = FakeDB([holding()])
+    monkeypatch.setattr(pm, "_supabase", lambda: db)
+    monkeypatch.setattr(run_log, "_supabase_client", lambda: db)
+    job, fired = run_log.tracked_job("portfolio_monitor")(pm.run), []
+    for d in days:
+        for n in range(4):
+            market.today = d
+            market.sessions = [FRI] + [x for x in days if x < d or (x == d and (n or bar_at_open))]
+            before = len(db.stale)
+            job()
+            db.tables["daily_runs"][-1]["run_date"] = d.isoformat()
+            if len(db.stale) > before:
+                fired.append((d.strftime("%a"), n))
+    return fired
+
+
+def test_alert_next_morning_when_the_nifty_bar_is_there_at_the_open(market, monkeypatch):
+    assert _replay(market, monkeypatch, bar_at_open=True) == [("Wed", 0)]
+
+
+def test_late_nifty_bar_does_not_delay_the_alert_a_day(market, monkeypatch):
+    # was Thursday: Tuesday 09:15 saw Monday's bar as fresh and cleared Tuesday
+    assert _replay(market, monkeypatch, bar_at_open=False) == [("Wed", 1)]
+
+
+def test_late_bar_on_tuesday_only_still_alerts_at_wednesday_open(market, monkeypatch):
+    tue, wed = MON + timedelta(days=1), MON + timedelta(days=2)
+    market.today, market.sessions = wed, [FRI, MON, tue, wed]
+    market.yf["AAA"] = (99.0, MON)
+    db = FakeDB([holding()], [run_row(MON, unpriced=(), yfinance=["h1"])] * 4
+                + [run_row(tue, unpriced=(), yfinance=["h1"], bar=MON)] + [run_row(tue)] * 3)
+    assert run(monkeypatch, db)["alerts_created"] == 1
 
 
 # ── what counts as a fresh price ─────────────────────────────────────────────
@@ -305,17 +364,42 @@ def test_nifty_lookup_without_bars_raises(monkeypatch, hist):
 def test_yf_symbol_is_tried_only_when_the_symbol_has_no_price(market):
     market.yf.update({"AAA": (10.0, MON), "ZZZ.NS": (77.0, MON)})
     h = holding(yf_symbol="ZZZ.NS")
-    assert pm._quote_holding(h).price == 10.0 and market.calls == ["AAA"]
+    assert pm._quote_holding(h, MON).price == 10.0 and market.calls == ["AAA"]
     market.yf["AAA"] = (9.0, FRI)                        # old, but a price: kept
-    assert pm._quote_holding(h).price == 9.0
+    assert pm._quote_holding(h, MON).price == 9.0
     del market.yf["AAA"]
-    assert pm._quote_holding(h) == pm.Quote(77.0, "yfinance", MON)
+    assert pm._quote_holding(h, MON) == pm.Quote(77.0, "yfinance", MON)
+
+
+@pytest.mark.parametrize("bar,sessions,unpriced", [
+    (date(2026, 12, 21), SESSIONS, ["h1"]),                # two weeks old
+    (None, SESSIONS, ["h1"]),                              # undated
+    (MON, RuntimeError("yahoo down"), []),                 # age cannot be judged
+])
+def test_old_yf_symbol_price_never_replaces_the_stored_one(market, monkeypatch, bar, sessions, unpriced):
+    market.sessions = sessions
+    market.yf["ABC.BO"] = (60.0, bar)
+    db = FakeDB([holding(symbol="ABC", yf_symbol="ABC.BO", stoploss_price=80.0)])
+    out = run(monkeypatch, db)
+    assert market.calls == ["ABC", "ABC.BO"]
+    assert db.tables["portfolio_holdings"][0]["current_price"] == 101.5
+    assert db.tables["portfolio_alerts"] == []             # 60 would have been a false stop hit
+    assert out["price_check"]["unpriced"] == unpriced
+
+
+def test_fresh_yf_symbol_price_is_used_for_the_stop_check(market, monkeypatch):
+    market.yf["ABC.BO"] = (60.0, MON)
+    db = FakeDB([holding(symbol="ABC", yf_symbol="ABC.BO", stoploss_price=80.0)])
+    out = run(monkeypatch, db)
+    assert [a["alert_type"] for a in db.tables["portfolio_alerts"]] == ["STOPLOSS_HIT"]
+    assert db.tables["portfolio_holdings"][0]["current_price"] == 60.0
+    assert out["price_check"] == price_check(unpriced=[], yfinance=["h1"])
 
 
 def test_same_ticker_is_not_fetched_twice(market):
     for sym, yf_sym in (("AAA", "AAA.NS"), ("IHCL", "INDHOTEL.NS"), ("AAA", None)):
         market.calls.clear()
-        assert pm._quote_holding({"symbol": sym, "yf_symbol": yf_sym}).price is None
+        assert pm._quote_holding({"symbol": sym, "yf_symbol": yf_sym}, MON).price is None
         assert market.calls == [sym]
 
 
@@ -334,7 +418,7 @@ def test_price_check_survives_the_ledger_and_drives_the_alert(market, monkeypatc
     assert db.stale == [] and market.nifty_calls == 4
     rows = db.tables["daily_runs"]
     assert [r["details"]["output"]["price_check"] for r in rows] == [
-        {"checked": ["h1"], "unpriced": ["h1"]}] * 4
+        price_check(nifty_bar=FRI)] * 4
     for r in rows:                                       # log_daily_run stamps the real today
         r["run_date"] = FRI.isoformat()
 
