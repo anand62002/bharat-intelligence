@@ -342,6 +342,13 @@ Stock analysis/
 │   │                           # No model env vars are set on Railway — these defaults ARE prod.
 │   │                           # Only other model literal allowed: dashboard/api/aria.js ARIA_MODEL
 │   │                           #   (mirrors HAIKU_MODEL; enforced by tests/test_model_ids.py)
+│   ├── corporate_actions.py    # WP-034: stored price → today's split/bonus-adjusted basis.
+│   │                           #   factor(yf_symbol, entry_date, stored_entry) = number to DIVIDE entry/stop/
+│   │                           #   target by (quantity: multiply); 1.0 = nothing to do; None = unknown → leave
+│   │                           #   the value unresolved, never compute unadjusted. Compares the stored price with
+│   │                           #   today's adjusted close on the entry date, so entries back-filled from adjusted
+│   │                           #   history are not adjusted twice. prefetch({sym: date}) batches; 30-min cache.
+│   │                           #   Used by outcome_tracker (t+30/90/180/365, live) and candidate_ledger labels.
 │   ├── nse_archives.py         # (2026-11-30) NSE archive files, no cookie: bulk.csv/block.csv (named
 │   │                           #   clients, LATEST DAY only) + sec_bhavdata_full_DDMMYYYY (delivery %, any
 │   │                           #   date) → bulk_block_deals / stock_delivery_daily. classify_client():

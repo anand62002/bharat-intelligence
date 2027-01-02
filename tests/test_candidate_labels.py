@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agents import outcome_tracker as ot  # noqa: E402
 from data import candidate_ledger as cl  # noqa: E402
+from data import corporate_actions as ca  # noqa: E402
 
 TODAY = date(2026, 12, 17)
 
@@ -84,6 +85,15 @@ def _row(symbol, days_ago, price=100.0, nifty=20000.0, **extra):
     r.update({f"{p}_t{h}": None for h in (30, 90) for p in ("price", "nifty", "alpha")})
     r.update(extra)
     return r
+
+
+@pytest.fixture(autouse=True)
+def splits(monkeypatch):
+    """No live split lookups: {symbol: factor}, default 1.0, None = lookup failed (WP-034)."""
+    table = {}
+    monkeypatch.setattr(ca, "prefetch", lambda entries: None)
+    monkeypatch.setattr(ca, "factor", lambda sym, d, entry: table.get(sym, 1.0))
+    return table
 
 
 @pytest.fixture
@@ -174,6 +184,28 @@ def test_due_rows_are_paged_in_500s(prices, monkeypatch):
     monkeypatch.setattr(cl, "record_candidates", lambda client, ups: len(ups))
     r = cl.label_candidates(c, 30, today=TODAY)
     assert r["due"] == 1203 and c.selects == [(0, 499), (500, 999), (1000, 1499)]
+
+
+@pytest.mark.parametrize("factor", [2.0, 5.0, 2.5])
+def test_split_with_flat_adjusted_price_is_not_a_crash(prices, splits, factor):
+    prices[0]["SPL.NS"] = 100.0
+    splits["SPL.NS"] = factor
+    c = FakeClient([_row("SPL", 31, price=100.0 * factor)])
+    cl.label_candidates(c, 30, today=TODAY)
+    (row,) = c.rows.values()
+    assert row["alpha_t30"] == pytest.approx(-0.05)       # 0% vs Nifty +5% — Nifty not adjusted
+    assert row["price"] == 100.0 * factor                 # stored price never rewritten
+
+
+def test_failed_split_lookup_leaves_the_label_null_and_counted(prices, splits):
+    prices[0].update({"OK.NS": 105.0, "UNK.NS": 50.0})
+    splits["UNK.NS"] = None
+    c = FakeClient([_row("OK", 31), _row("UNK", 31)])
+    r = cl.label_candidates(c, 30, today=TODAY)
+    assert (r["labelled"], r["failed"], r["split_lookup_failed"]) == (1, 1, 1)
+    assert "split adjustment unknown" in r["errors"][0]
+    unk = c.rows[((TODAY - timedelta(days=31)).isoformat(), "UNK", "discovery")]
+    assert unk["alpha_t30"] is None and unk["price_t30"] is None
 
 
 def test_no_client_and_select_failure_never_raise():

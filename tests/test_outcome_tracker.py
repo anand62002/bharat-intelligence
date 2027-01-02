@@ -21,12 +21,22 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from agents import outcome_tracker as ot
 from agents.outcome_tracker import (
     _classify_outcome,
     _resolve_yf_symbol,
     run_outcome_tracking,
     seed_pending_outcome,
 )
+
+
+@pytest.fixture(autouse=True)
+def splits(monkeypatch):
+    """No live split lookups: {symbol: factor}, default 1.0, None = lookup failed (WP-034)."""
+    table: dict = {}
+    monkeypatch.setattr(ot.corporate_actions, "prefetch", lambda entries: None)
+    monkeypatch.setattr(ot.corporate_actions, "factor", lambda sym, d, entry: table.get(sym, 1.0))
+    return table
 
 
 # =============================================================================
@@ -296,3 +306,68 @@ class TestSeedPendingOutcomeStoresScores:
         row = mock_client.table.return_value.insert.call_args.args[0]
         assert row["composite_score"] == 63.4
         assert row["validation_kappa"] == 0.519
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WP-034: returns on a split-adjusted entry
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestSplitAdjustedOutcomes:
+    """Entry stored at 2800, 2-for-1 split later, adjusted price flat at 1400."""
+
+    def _run(self, job, monkeypatch, row, stock=1400.0, nifty=22000.0):
+        client = MagicMock()
+        q = client.table.return_value.select.return_value
+        q.execute.return_value.data = [row]
+        q.or_.return_value.execute.return_value.data = [row]
+        prices = {"^NSEI": nifty, "RELIANCE.NS": stock}
+        monkeypatch.setattr(ot, "_supabase", lambda: client)
+        monkeypatch.setattr(ot, "_fetch_price_on_date", lambda s, d, window=4: prices[s])
+        monkeypatch.setattr(ot, "_batch_current_prices", lambda syms: prices)
+        result = job(dry_run=False)
+        writes = [c.args[0] for c in client.table.return_value.update.call_args_list]
+        return result, writes
+
+    def test_t90_flat_split_is_zero_not_minus_fifty(self, monkeypatch, splits):
+        splits["RELIANCE.NS"] = 2.0
+        result, (w,) = self._run(run_outcome_tracking, monkeypatch, _make_mock_row())
+        assert w["alpha_t90"] == 0.0 and w["outcome_t90"] == "PARTIAL"
+        assert w["price_t90"] == 1400.0
+        assert "entry_price" not in w                     # the stored entry is never rewritten
+        assert result["misses"] == 0 and result["split_lookup_failed"] == 0
+
+    def test_nifty_is_not_adjusted_and_alpha_is_a_fraction(self, monkeypatch, splits):
+        splits["RELIANCE.NS"] = 2.0
+        _, (w,) = self._run(run_outcome_tracking, monkeypatch, _make_mock_row(),
+                            stock=1680.0, nifty=24200.0)
+        assert w["alpha_t90"] == pytest.approx(0.10)      # +20% vs +10%
+
+    def test_t90_stays_pending_when_the_lookup_fails(self, monkeypatch, splits):
+        splits["RELIANCE.NS"] = None
+        result, writes = self._run(run_outcome_tracking, monkeypatch, _make_mock_row())
+        assert writes == []
+        assert result["split_lookup_failed"] == 1 and result["updated"] == 0
+        assert "split adjustment unknown" in result["errors"][0]
+
+    def test_poller_live_and_t30_flat_split_is_zero(self, monkeypatch, splits):
+        splits["RELIANCE.NS"] = 2.0
+        row = _make_mock_row(rec_date=date.today() - timedelta(days=40))
+        result, (w,) = self._run(ot.run_forward_polling, monkeypatch, row)
+        assert w["return_live"] == w["alpha_live"] == w["alpha_t30"] == 0.0
+        assert w["outcome_t30"] == "PARTIAL" and "entry_price" not in w
+        assert result["live_updated"] == result["t30_resolved"] == 1
+
+    def test_poller_writes_nothing_when_the_lookup_fails(self, monkeypatch, splits):
+        splits["RELIANCE.NS"] = None
+        row = _make_mock_row(rec_date=date.today() - timedelta(days=40))
+        result, writes = self._run(ot.run_forward_polling, monkeypatch, row)
+        assert writes == []
+        assert result["polled"] == 1 and result["split_lookup_failed"] == 1
+        assert result["live_updated"] == result["t30_resolved"] == 0
+
+    def test_poller_prefetches_from_the_earliest_call(self, monkeypatch, splits):
+        seen = []
+        monkeypatch.setattr(ot.corporate_actions, "prefetch", seen.append)
+        d = date.today() - timedelta(days=40)
+        self._run(ot.run_forward_polling, monkeypatch, _make_mock_row(rec_date=d))
+        assert seen == [{"RELIANCE.NS": d}]

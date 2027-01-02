@@ -210,13 +210,19 @@ def label_candidates(client: Any, horizon_days: int, today: Optional[date] = Non
     price-on-date helpers; one batch download per run date. A row with no
     price is counted as failed and left null — never labelled 0.
 
-    Returns {"horizon", "due", "labelled", "failed", "errors"}. Never raises.
+    The stored price is put on today's split-adjusted basis first (WP-034). If
+    that basis is unknown the label stays null and the row counts in both
+    "failed" and "split_lookup_failed".
+
+    Returns {"horizon", "due", "labelled", "failed", "split_lookup_failed",
+    "errors"}. Never raises.
     """
     from collections import defaultdict
     from datetime import datetime, timedelta, timezone
 
     today = today or date.today()
-    out = {"horizon": horizon_days, "due": 0, "labelled": 0, "failed": 0, "errors": []}
+    out = {"horizon": horizon_days, "due": 0, "labelled": 0, "failed": 0,
+           "split_lookup_failed": 0, "errors": []}
     if client is None:
         out["errors"].append("no Supabase client")
         log.warning("label_candidates(t%d): no client", horizon_days)
@@ -234,6 +240,7 @@ def label_candidates(client: Any, horizon_days: int, today: Optional[date] = Non
     if not due:
         return out
 
+    from data import corporate_actions
     from agents.outcome_tracker import (NIFTY_SYMBOL, _batch_prices_on_date,
                                         _fetch_price_on_date, _resolve_yf_symbol)
 
@@ -253,6 +260,7 @@ def label_candidates(client: Any, horizon_days: int, today: Optional[date] = Non
         nifty_entry_fallback: Optional[float] = None
         if any(not _num(r.get("nifty")) for r in rows):
             nifty_entry_fallback = _fetch_price_on_date(NIFTY_SYMBOL, run_d)
+        corporate_actions.prefetch({s: run_d for s in yf_of.values() if s in prices})
         for r in rows:
             entry = _num(r.get("price"))
             nifty_entry = _num(r.get("nifty")) or nifty_entry_fallback
@@ -261,7 +269,12 @@ def label_candidates(client: Any, horizon_days: int, today: Optional[date] = Non
                 out["failed"] += 1
                 failed_syms.append(r["symbol"])
                 continue
-            alpha = (px / entry - 1.0) - (nifty_t / nifty_entry - 1.0)
+            adj_entry = corporate_actions.adjusted_entry(yf_of[id(r)], run_d, entry)
+            if adj_entry is None:
+                out["failed"] += 1
+                out["split_lookup_failed"] += 1
+                continue
+            alpha = (px / adj_entry - 1.0) - (nifty_t / nifty_entry - 1.0)
             updates.append({
                 "run_date": run_date_s, "symbol": r["symbol"], "source": r["source"],
                 "stage": r["stage"],                       # NOT NULL; unchanged
@@ -277,6 +290,10 @@ def label_candidates(client: Any, horizon_days: int, today: Optional[date] = Non
     if failed_syms:
         log.warning("label_candidates(t%d): %d rows had no price (e.g. %s)",
                     horizon_days, len(failed_syms), ", ".join(failed_syms[:10]))
+    if out["split_lookup_failed"]:
+        out["errors"].append(f"{out['split_lookup_failed']} rows left unlabelled: split adjustment unknown")
+        log.warning("label_candidates(t%d): %d rows left unlabelled, split adjustment unknown",
+                    horizon_days, out["split_lookup_failed"])
     log.info("label_candidates(t%d): due=%d labelled=%d failed=%d",
              horizon_days, out["due"], out["labelled"], out["failed"])
     return out
