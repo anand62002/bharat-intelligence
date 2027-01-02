@@ -76,6 +76,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from data import corporate_actions  # noqa: E402
+from data.db_paging import fetch_all  # noqa: E402
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Constants
@@ -84,6 +85,7 @@ from data import corporate_actions  # noqa: E402
 HORIZONS         = [90, 180, 365]          # days to evaluate
 WINDOW_DAYS      = 4                       # ±days around each horizon
 NIFTY_SYMBOL     = "^NSEI"
+WRITE_CHUNK      = 100                     # row ids per update request
 PRICE_HISTORY    = "2y"                    # yfinance history period for price lookup
 
 # Outcome classification thresholds
@@ -204,6 +206,21 @@ def _batch_prices_on_date(yf_symbols: list[str], target_date: date,
         if px is not None:
             out[sym] = px
     return out
+
+
+def _prices_once():
+    """
+    _fetch_price_on_date for one run, asking yfinance once per (symbol, date) —
+    a failed lookup included. Many rows share a date, and a call can have copies.
+    """
+    seen: dict[tuple, float | None] = {}
+
+    def price(yf_symbol: str, target_date: date, window: int = WINDOW_DAYS) -> float | None:
+        key = (yf_symbol, target_date, window)
+        if key not in seen:
+            seen[key] = _fetch_price_on_date(yf_symbol, target_date, window=window)
+        return seen[key]
+    return price
 
 
 def _entry_for_returns(symbol: str, yf_sym: str, rec_date: date, stored: float | None,
@@ -357,27 +374,11 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
 
     # ── Fetch all PENDING outcomes ────────────────────────────────────────────
     try:
-        if dry_run or not client:
-            # In dry-run mode, try to fetch from Supabase for display but don't write
-            preview_client = _supabase()
-            if preview_client:
-                rows = (
-                    preview_client
-                    .table("recommendation_outcomes")
-                    .select("*")
-                    .execute()
-                    .data or []
-                )
-            else:
-                rows = []
-        else:
-            rows = (
-                client
-                .table("recommendation_outcomes")
-                .select("*")
-                .execute()
-                .data or []
-            )
+        # A dry run reads for display but never writes
+        reader = client or _supabase()
+        rows = fetch_all(lambda: reader.table("recommendation_outcomes").select(
+            "id,symbol,action,rec_date,entry_price,nifty_entry,"
+            "outcome_t90,outcome_t180,outcome_t365")) if reader else []
     except Exception as exc:
         log.error("Failed to fetch recommendation_outcomes: %s", exc)
         return {"tracked": 0, "updated": 0, "hits": 0, "misses": 0, "avg_alpha_90d": None,
@@ -394,6 +395,7 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
              "alpha_90d_values": []}
 
     seen_entries: dict = {}
+    price_on = _prices_once()
     for row in rows:
         try:
             rec_date_str = row.get("rec_date")
@@ -442,8 +444,8 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
                     errors.append(f"{symbol} t{horizon}: no historical price for entry date {rec_date}")
                     continue
 
-                price_on_date = _fetch_price_on_date(yf_sym, horizon_date)
-                nifty_on_date = _fetch_price_on_date(NIFTY_SYMBOL, horizon_date)
+                price_on_date = price_on(yf_sym, horizon_date)
+                nifty_on_date = price_on(NIFTY_SYMBOL, horizon_date)
 
                 if price_on_date is None or nifty_on_date is None:
                     log.warning("[%s] t%d price data unavailable (stock=%s, nifty=%s)",
@@ -552,6 +554,27 @@ def _batch_current_prices(yf_symbols: list[str]) -> dict[str, float]:
         return {}
 
 
+def _queue_write(queue: dict, updates: dict, row: dict) -> None:
+    """Add a row's update to `queue`, next to rows that need exactly the same one."""
+    queue.setdefault(tuple(sorted(updates.items())), []).append(row)
+
+
+def _write_queue(client, queue: dict, errors: list[str]) -> int:
+    """One request per distinct update (and WRITE_CHUNK rows). Returns the number of rows written."""
+    written = 0
+    for key, rows in queue.items():
+        for i in range(0, len(rows), WRITE_CHUNK):
+            chunk = rows[i:i + WRITE_CHUNK]
+            try:
+                client.table("recommendation_outcomes").update(dict(key)) \
+                    .in_("id", [r["id"] for r in chunk]).execute()
+                written += len(chunk)
+            except Exception as exc:
+                log.error("[%s] update of %d rows failed: %s", chunk[0]["symbol"], len(chunk), exc)
+                errors.append(f"{chunk[0]['symbol']}: update of {len(chunk)} rows failed — {exc}")
+    return written
+
+
 def run_forward_polling(dry_run: bool = False) -> dict:
     """
     P5-D: Daily job at 16:30 IST — runs after market close.
@@ -564,6 +587,10 @@ def run_forward_polling(dry_run: bool = False) -> dict:
       3. Update price_live / nifty_live / alpha_live / return_live / days_live / live_updated_at
       4. If rec_date + 30 days is past → also resolve the t+30 milestone
          (price_t30, nifty_t30, alpha_t30, outcome_t30)
+
+    Updates are collected first and written at the end, one request for all rows
+    that need the same values (copies of a call do), so the job's length follows
+    the number of calls rather than the number of rows.
 
     Returns:
       { polled: int, live_updated: int, t30_resolved: int,
@@ -584,14 +611,10 @@ def run_forward_polling(dry_run: bool = False) -> dict:
         # Use .or_() to correctly match both "PENDING" string AND SQL NULL.
         # Supabase .in_() does NOT translate Python None → SQL IS NULL.
         # Select includes outcome_t30/price_t30 which require p5d migration.
-        rows = (
-            fetch_client
-            .table("recommendation_outcomes")
+        rows = fetch_all(
+            lambda: fetch_client.table("recommendation_outcomes")
             .select("id,symbol,action,entry_price,nifty_entry,rec_date,outcome_t90,outcome_t30,price_t30")
-            .or_("outcome_t90.eq.PENDING,outcome_t90.is.null")
-            .execute()
-            .data or []
-        )
+            .or_("outcome_t90.eq.PENDING,outcome_t90.is.null"))
     except Exception as exc:
         err_str = str(exc)
         if "column" in err_str.lower() or "does not exist" in err_str.lower() or "PGRST" in err_str:
@@ -635,6 +658,10 @@ def run_forward_polling(dry_run: bool = False) -> dict:
     stats = {"polled": 0, "live_updated": 0, "t30_resolved": 0, "split_lookup_failed": 0}
 
     seen_entries: dict = {}
+    price_on = _prices_once()
+    backfills: dict = {}                # missing entry prices, kept so later polls are free
+    live: dict = {}                     # today's snapshot + t30
+    now_iso = datetime.now(timezone.utc).isoformat()
     for row in rows:
         try:
             rec_date_str = row.get("rec_date")
@@ -646,24 +673,16 @@ def run_forward_polling(dry_run: bool = False) -> dict:
             action      = row.get("action", "BUY")
             entry_price = row.get("entry_price")
             nifty_entry = row.get("nifty_entry")
-            row_id      = row["id"]
             yf_sym      = _resolve_yf_symbol(symbol)
 
             # Fallback: if entry_price/nifty_entry were never set (happens when recs
             # were produced by _fallback_synthesis which outputs entry_low=None),
             # fetch historical price on rec_date and persist it so future polls are free.
             if not entry_price:
-                fetched = _fetch_price_on_date(yf_sym, rec_date, window=3)
+                fetched = price_on(yf_sym, rec_date, window=3)
                 if fetched:
                     entry_price = fetched
-                    if not dry_run:
-                        try:
-                            client.table("recommendation_outcomes").update(
-                                {"entry_price": round(fetched, 4)}
-                            ).eq("id", row_id).execute()
-                            log.info("[%s] backfilled entry_price=%.2f from rec_date", symbol, fetched)
-                        except Exception as _ep_exc:
-                            log.warning("[%s] entry_price backfill write failed: %s", symbol, _ep_exc)
+                    _queue_write(backfills, {"entry_price": round(fetched, 4)}, row)
                 else:
                     log.debug("[%s] no historical price for rec_date %s — skipping", symbol, rec_date)
                     errors.append(f"{symbol}: no historical price for entry date {rec_date}")
@@ -676,17 +695,10 @@ def run_forward_polling(dry_run: bool = False) -> dict:
                 continue
 
             if not nifty_entry:
-                fetched_nifty = _fetch_price_on_date(NIFTY_SYMBOL, rec_date, window=3)
+                fetched_nifty = price_on(NIFTY_SYMBOL, rec_date, window=3)
                 if fetched_nifty:
                     nifty_entry = fetched_nifty
-                    if not dry_run:
-                        try:
-                            client.table("recommendation_outcomes").update(
-                                {"nifty_entry": round(fetched_nifty, 4)}
-                            ).eq("id", row_id).execute()
-                            log.info("[%s] backfilled nifty_entry=%.2f from rec_date", symbol, fetched_nifty)
-                        except Exception as _ne_exc:
-                            log.warning("[%s] nifty_entry backfill write failed: %s", symbol, _ne_exc)
+                    _queue_write(backfills, {"nifty_entry": round(fetched_nifty, 4)}, row)
                 else:
                     log.debug("[%s] no NIFTY price for rec_date %s — skipping", symbol, rec_date)
                     errors.append(f"{symbol}: no NIFTY price for entry date {rec_date}")
@@ -717,7 +729,7 @@ def run_forward_polling(dry_run: bool = False) -> dict:
                 "alpha_live":      round(alpha_now, 6),
                 "return_live":     round(abs_return, 6),
                 "days_live":       days_elapsed,
-                "live_updated_at": datetime.now(timezone.utc).isoformat(),
+                "live_updated_at": now_iso,
             }
 
             # ── t+30 milestone ────────────────────────────────────────────────
@@ -725,8 +737,8 @@ def run_forward_polling(dry_run: bool = False) -> dict:
             already_resolved_t30 = row.get("outcome_t30") not in (None, "PENDING")
 
             if not already_resolved_t30 and t30_date <= today + timedelta(days=2):
-                price_t30   = _fetch_price_on_date(yf_sym, t30_date)
-                nifty_t30   = _fetch_price_on_date(NIFTY_SYMBOL, t30_date)
+                price_t30   = price_on(yf_sym, t30_date)
+                nifty_t30   = price_on(NIFTY_SYMBOL, t30_date)
                 if price_t30 and nifty_t30:
                     ret_t30   = (price_t30 / adj_entry) - 1.0
                     nifty_t30_ret = (nifty_t30 / nifty_entry) - 1.0
@@ -751,16 +763,15 @@ def run_forward_polling(dry_run: bool = False) -> dict:
                 log.info("[DRY RUN] Would update %s: ret=%+.1f%% alpha=%+.1f%%",
                          symbol, abs_return * 100, alpha_now * 100)
             else:
-                try:
-                    client.table("recommendation_outcomes").update(updates).eq("id", row_id).execute()
-                    stats["live_updated"] += 1
-                except Exception as exc:
-                    log.error("[%s] live update failed: %s", symbol, exc)
-                    errors.append(f"{symbol}: update failed — {exc}")
+                _queue_write(live, updates, row)
 
         except Exception as exc:
             log.error("Error in forward poller for row %s: %s", row.get("id"), exc)
             errors.append(f"row {row.get('id')}: {exc}")
+
+    if not dry_run:
+        _write_queue(client, backfills, errors)
+        stats["live_updated"] = _write_queue(client, live, errors)
 
     log.info(
         "=== Forward Poller done: polled=%d live_updated=%d t30_resolved=%d "
@@ -880,14 +891,10 @@ def run_attribution_analysis() -> list[dict]:
     if not client:
         return []
     try:
-        rows = (
-            client
-            .table("recommendation_outcomes")
-            .select("outcome_t90,alpha_t90,agent_signals")
-            .not_.is_("outcome_t90", "null")
-            .execute()
-            .data or []
-        )
+        # neq leaves out NULL as well: open rows are never used, and agent_signals is large
+        rows = fetch_all(lambda: client.table("recommendation_outcomes")
+                         .select("id,outcome_t90,alpha_t90,agent_signals")
+                         .neq("outcome_t90", "PENDING"))
     except Exception as exc:
         log.error("Attribution analysis fetch failed: %s", exc)
         return []
@@ -906,14 +913,9 @@ def run_live_attribution() -> list[dict]:
     if not client:
         return []
     try:
-        rows = (
-            client
-            .table("recommendation_outcomes")
-            .select("outcome_t90,alpha_live,return_live,days_live,agent_signals,action")
-            .not_.is_("alpha_live", "null")
-            .execute()
-            .data or []
-        )
+        rows = fetch_all(lambda: client.table("recommendation_outcomes")
+                         .select("id,outcome_t90,alpha_live,return_live,days_live,agent_signals,action")
+                         .not_.is_("alpha_live", "null"))
     except Exception as exc:
         err_str = str(exc)
         if "column" in err_str.lower() or "does not exist" in err_str.lower() or "PGRST" in err_str:
@@ -996,18 +998,11 @@ def get_live_performance_summary() -> dict:
     if not client:
         return {}
     try:
-        rows = (
-            client
-            .table("recommendation_outcomes")
-            .select(
-                "id,symbol,action,entry_price,rec_date,composite_score,"
-                "price_live,nifty_live,alpha_live,return_live,days_live,live_updated_at,"
-                "outcome_t30,alpha_t30,"
-                "outcome_t90,alpha_t90"
-            )
-            .execute()
-            .data or []
-        )
+        rows = fetch_all(lambda: client.table("recommendation_outcomes").select(
+            "id,symbol,action,entry_price,rec_date,composite_score,"
+            "price_live,nifty_live,alpha_live,return_live,days_live,live_updated_at,"
+            "outcome_t30,alpha_t30,"
+            "outcome_t90,alpha_t90"))
     except Exception as exc:
         err_str = str(exc)
         if "column" in err_str.lower() or "does not exist" in err_str.lower() or "PGRST" in err_str:
@@ -1015,13 +1010,8 @@ def get_live_performance_summary() -> dict:
             # fall back to base columns so the dashboard shows empty rather than 500
             log.warning("Live performance: new columns not found — migration may not be applied yet. Falling back.")
             try:
-                rows = (
-                    client
-                    .table("recommendation_outcomes")
-                    .select("id,symbol,action,entry_price,rec_date,composite_score,outcome_t90,alpha_t90")
-                    .execute()
-                    .data or []
-                )
+                rows = fetch_all(lambda: client.table("recommendation_outcomes").select(
+                    "id,symbol,action,entry_price,rec_date,composite_score,outcome_t90,alpha_t90"))
             except Exception as exc2:
                 log.error("Live performance fallback fetch also failed: %s", exc2)
                 return {}
@@ -1081,13 +1071,8 @@ def _print_accuracy_report() -> None:
         return
 
     try:
-        rows = (
-            client
-            .table("recommendation_outcomes")
-            .select("action,outcome_t90,outcome_t180,alpha_t90,alpha_t180,alpha_t365")
-            .execute()
-            .data or []
-        )
+        rows = fetch_all(lambda: client.table("recommendation_outcomes").select(
+            "id,action,outcome_t90,outcome_t180,alpha_t90,alpha_t180,alpha_t365"))
     except Exception as exc:
         print(f"Failed to fetch outcomes: {exc}")
         return

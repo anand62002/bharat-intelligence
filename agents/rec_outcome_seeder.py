@@ -43,6 +43,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from data.db_paging import fetch_all  # noqa: E402
+
 
 # ─── Supabase helper ─────────────────────────────────────────────────────────
 
@@ -135,6 +137,17 @@ def outcome_scores(rec: dict) -> tuple[float | None, float | None]:
 
 # ─── Main seeder ──────────────────────────────────────────────────────────────
 
+ID_CHUNK = 100      # rec_ids per .in_() filter, to keep the URL short
+
+
+def _seeded_rec_ids(client, only: list[str] | None = None) -> set[str]:
+    """rec_ids that have an outcome row: all of them, or just those in `only`. Raises on a failed read."""
+    def query():
+        q = client.table("recommendation_outcomes").select("id,rec_id")
+        return q if only is None else q.in_("rec_id", only)
+    return {str(r["rec_id"]) for r in fetch_all(query) if r.get("rec_id")}
+
+
 def run_seeder(dry_run: bool = True, resolve_past: bool = False) -> dict:
     """
     Seed PENDING rows for all recommendations without a matching
@@ -158,14 +171,9 @@ def run_seeder(dry_run: bool = True, resolve_past: bool = False) -> dict:
 
     # ── 1. Fetch all recommendations ─────────────────────────────────────────
     try:
-        recs = (
-            client.table("recommendations")
-            .select("id,symbol,action,entry_low,entry_high,confidence,"
-                    "created_at,agent_signals,gov_check,metadata,upside_pct,is_discovery")
-            .order("created_at", desc=False)
-            .execute()
-            .data or []
-        )
+        recs = fetch_all(lambda: client.table("recommendations").select(
+            "id,symbol,action,entry_low,entry_high,confidence,"
+            "created_at,agent_signals,gov_check,metadata,upside_pct,is_discovery"))
     except Exception as exc:
         log.error("Failed to fetch recommendations: %s", exc)
         return {"seeded": 0, "skipped": 0, "errors": [str(exc)]}
@@ -175,20 +183,22 @@ def run_seeder(dry_run: bool = True, resolve_past: bool = False) -> dict:
         return {"seeded": 0, "skipped": 0, "errors": []}
 
     # ── 2. Fetch existing outcome rec_ids ────────────────────────────────────
+    # Without the complete list nothing may be seeded: every rec missing from it
+    # would get a duplicate row (WP-032).
     try:
-        existing_rows = (
-            client.table("recommendation_outcomes")
-            .select("rec_id")
-            .execute()
-            .data or []
-        )
-        existing_ids: set[str] = {str(r["rec_id"]) for r in existing_rows if r.get("rec_id")}
+        existing_ids = _seeded_rec_ids(client)
+        # The orchestrator seeds its own rows and may still be saving. Ask again
+        # for the few that look new, so a row written during the read is seen.
+        new_ids = [str(r["id"]) for r in recs if str(r["id"]) not in existing_ids]
+        for i in range(0, len(new_ids), ID_CHUNK):
+            existing_ids |= _seeded_rec_ids(client, new_ids[i:i + ID_CHUNK])
     except Exception as exc:
-        log.warning("Could not fetch existing outcome rows: %s — will seed all", exc)
-        existing_ids = set()
+        log.error("Could not read existing outcome rows: %s — seeding nothing", exc)
+        return {"seeded": 0, "skipped": 0,
+                "errors": [f"existing outcome rows unreadable, nothing seeded: {exc}"]}
 
-    log.info("Existing outcome rows: %d | To process: %d",
-             len(existing_ids), len(recs) - len(existing_ids))
+    log.info("Recs with an outcome row: %d | To process: %d",
+             len(existing_ids), sum(1 for r in recs if str(r["id"]) not in existing_ids))
 
     # ── 3. Seed PENDING rows ─────────────────────────────────────────────────
     from agents.outcome_tracker import seed_pending_outcome, _fetch_price_on_date, NIFTY_SYMBOL
@@ -279,17 +289,14 @@ def print_coverage_report() -> None:
         return
 
     try:
-        total_recs = len(
-            client.table("recommendations").select("id").execute().data or []
-        )
-        outcome_rows = client.table("recommendation_outcomes").select(
-            "rec_id,symbol,action,rec_date,outcome_t90,outcome_t180,alpha_t90"
-        ).execute().data or []
+        total_recs = len(fetch_all(lambda: client.table("recommendations").select("id")))
+        outcome_rows = fetch_all(lambda: client.table("recommendation_outcomes").select(
+            "id,rec_id,symbol,action,rec_date,outcome_t90,outcome_t180,alpha_t90"))
     except Exception as exc:
         print(f"Error: {exc}")
         return
 
-    seeded = len(outcome_rows)
+    seeded = len({r["rec_id"] for r in outcome_rows if r.get("rec_id")})
     unseeded = total_recs - seeded
 
     print(f"\n{'='*55}")
@@ -298,6 +305,7 @@ def print_coverage_report() -> None:
     print(f"  Total recommendations : {total_recs}")
     print(f"  Seeded into tracker   : {seeded}")
     print(f"  Untracked (backfill)  : {unseeded}")
+    print(f"  Duplicate rows        : {len(outcome_rows) - seeded}")
     print()
 
     if not outcome_rows:

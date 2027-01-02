@@ -20,6 +20,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from agents.rec_outcome_seeder import _entry_price, run_seeder, print_coverage_report
+from tests.fake_postgrest import FakeClient
 
 
 # ─── _entry_price ─────────────────────────────────────────────────────────────
@@ -57,34 +58,9 @@ class TestEntryPrice:
 # ─── run_seeder (dry_run) ─────────────────────────────────────────────────────
 
 def _make_mock_client(recs, existing_outcome_ids=None):
-    """Build a mock Supabase client that returns given recs and outcome rows."""
-    mock = MagicMock()
-
-    existing_outcome_ids = existing_outcome_ids or []
-    existing_rows = [{"rec_id": rid} for rid in existing_outcome_ids]
-
-    # recommendations table
-    rec_q = MagicMock()
-    rec_q.execute.return_value.data = recs
-    mock.table.return_value.select.return_value.order.return_value = rec_q
-
-    # recommendation_outcomes table (existing)
-    out_q = MagicMock()
-    out_q.execute.return_value.data = existing_rows
-
-    # Route based on table name
-    def table_router(name):
-        t = MagicMock()
-        if name == "recommendations":
-            t.select.return_value.order.return_value = rec_q
-        elif name == "recommendation_outcomes":
-            # first call = select existing; subsequent = insert
-            t.select.return_value.execute.return_value.data = existing_rows
-            t.insert.return_value.execute.return_value.data = [{}]
-        return t
-
-    mock.table.side_effect = table_router
-    return mock
+    """A client holding these recs, and an outcome row for each existing id."""
+    return FakeClient({"recommendations": recs,
+                       "recommendation_outcomes": [{"rec_id": i} for i in existing_outcome_ids or []]})
 
 
 class TestRunSeederDryRun:
@@ -337,14 +313,20 @@ class TestSeederFillsBothFields:
         assert kw["validation_kappa"] == kappa
 
     def test_seeder_selects_is_discovery(self):
-        rec_table = MagicMock()
-        rec_table.select.return_value.order.return_value.execute.return_value.data = []
-        client = MagicMock()
-        client.table.side_effect = lambda name: rec_table
+        """Without is_discovery the discovery score above would not be found."""
+        cols = []
+        client = _make_mock_client([])
+        table = client.table
+
+        def spy(name):
+            q = table(name)
+            select = q.select
+            q.select = lambda c: cols.append(c) or select(c)
+            return q
+        client.table = spy
         with patch("agents.rec_outcome_seeder._supabase", return_value=client):
             run_seeder(dry_run=True)
-        cols = rec_table.select.call_args_list[0].args[0]
-        assert "is_discovery" in cols
+        assert "is_discovery" in cols[0]
 
 
 class TestOrchestratorSeedPath:
@@ -405,3 +387,78 @@ class TestOrchestratorSeedPath:
         ):
             out = asyncio.run(orch.save_recs_node(self._state()))
         assert any("outcome_seed TITAN.NS" in e for e in out["errors"])
+
+
+# ─── WP-032: complete reads, or nothing is seeded ─────────────────────────────
+
+def _recs(n):
+    return [{"id": f"rec-{i:05d}", "symbol": f"S{i}", "action": "BUY", "is_discovery": True,
+             "entry_low": 98.0, "entry_high": 101.0,
+             # the price of a later re-confirmation: not the entry
+             "metadata": {"price": 250.0},
+             "created_at": f"2026-12-{14 + i % 15:02d}T05:00:00+00:00"} for i in range(n)]
+
+
+def _seed(client, monkeypatch, **kw):
+    monkeypatch.setattr("agents.rec_outcome_seeder._supabase", lambda: client)
+    monkeypatch.setattr("agents.outcome_tracker._fetch_price_on_date", lambda *a, **k: 25000.0)
+    return run_seeder(**{"dry_run": False, **kw})
+
+
+class TestSeederReadsEverything:
+    def test_nothing_to_seed_past_the_cap(self, monkeypatch):
+        recs = _recs(2500)
+        client = _make_mock_client(recs, [r["id"] for r in recs])
+        assert _seed(client, monkeypatch) == {"seeded": 0, "skipped": 2500, "errors": []}
+        assert client.writes == []
+
+    def test_copies_do_not_hide_a_seeded_rec(self, monkeypatch):
+        recs = _recs(300)
+        client = _make_mock_client(recs, [r["id"] for r in recs for _ in range(10)])
+        assert _seed(client, monkeypatch)["seeded"] == 0
+
+    def test_missed_recs_are_seeded_once_with_their_own_date_and_entry(self, monkeypatch):
+        recs = _recs(2500)
+        client = _make_mock_client(recs, [r["id"] for r in recs[:-115]])
+        assert _seed(client, monkeypatch)["seeded"] == 115
+        written = [w[2] for w in client.writes]
+        by_id = {r["id"]: r for r in recs[-115:]}
+        assert {w["rec_id"] for w in written} == set(by_id)
+        assert all(w["rec_date"] == by_id[w["rec_id"]]["created_at"][:10] for w in written)
+        assert {w["entry_price"] for w in written} == {99.5}
+        assert _seed(client, monkeypatch)["seeded"] == 0         # the next day adds none
+
+    @pytest.mark.parametrize("table,nth", [
+        ("recommendations", 2),
+        ("recommendation_outcomes", 1),
+        ("recommendation_outcomes", 2),
+        ("recommendation_outcomes", 5),     # the second look at recs that seem new
+    ])
+    def test_a_failed_read_seeds_nothing(self, monkeypatch, table, nth):
+        recs = _recs(2500)
+        client = _make_mock_client(recs, [r["id"] for r in recs[:-5]])
+        client.fail[table] = nth
+        out = _seed(client, monkeypatch)
+        assert client.writes == [] and out["seeded"] == 0
+        assert "connection reset" in out["errors"][0]
+
+    def test_a_row_written_by_the_orchestrator_during_the_read_is_seen(self, monkeypatch):
+        recs = _recs(1500)
+        client = _make_mock_client(recs, [r["id"] for r in recs[:-1]])
+
+        def orchestrator_seeds(table, nth):
+            if (table, nth) == ("recommendation_outcomes", 2):
+                # its random id sorts before the pages still to be read
+                client.tables[table].append({"id": "000000a", "rec_id": recs[-1]["id"]})
+        client.after_select = orchestrator_seeds
+        assert _seed(client, monkeypatch)["seeded"] == 0
+
+    def test_coverage_report_counts_calls_not_rows(self, monkeypatch, capsys):
+        recs = _recs(1200)
+        client = _make_mock_client(recs, [r["id"] for r in recs[:1100] for _ in range(2)])
+        monkeypatch.setattr("agents.rec_outcome_seeder._supabase", lambda: client)
+        print_coverage_report()
+        out = capsys.readouterr().out
+        for line in ("Total recommendations : 1200", "Seeded into tracker   : 1100",
+                     "Untracked (backfill)  : 100", "Duplicate rows        : 1100"):
+            assert line in out

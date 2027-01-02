@@ -167,19 +167,11 @@ def test_paper_book_drops_holding_reviews():
 def test_open_new_positions_logs_skip_count(caplog):
     import logging
     from agents import paper_portfolio as pp
-    recs = [{"id": "a", "symbol": "TITAN", "action": "BUY", "metadata": {"kind": "HOLDING_REVIEW"}}]
-    client = MagicMock()
-
-    def table(name):
-        t = MagicMock()
-        if name == "recommendations":
-            t.select.return_value.in_.return_value.order.return_value.execute.return_value = \
-                MagicMock(data=recs)
-        else:
-            t.select.return_value.execute.return_value = MagicMock(data=[])
-        return t
-
-    client.table.side_effect = table
+    from datetime import date
+    from tests.fake_postgrest import FakeClient
+    client = FakeClient({"recommendations": [
+        {"id": "a", "symbol": "TITAN", "action": "BUY", "created_at": date.today().isoformat(),
+         "metadata": {"kind": "HOLDING_REVIEW"}}]})
     with caplog.at_level(logging.INFO):
         res = pp.open_new_positions(client, dry_run=True)
     assert "Skipped 1 HOLDING_REVIEW" in caplog.text

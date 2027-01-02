@@ -64,6 +64,7 @@ from governance.proposal_tags import VALID_TAGS, classify_tag, classify_type
 load_dotenv()
 
 log = logging.getLogger(__name__)
+from data.db_paging import fetch_all  # reads past PostgREST's 1,000-row cap
 from data.llm_utils import first_text  # model-agnostic response text extraction
 from data.model_config import HAIKU_MODEL, HAIKU_THINKING  # single source of truth for model IDs
 from data.symbol_map import canonical_ticker, url_ticker
@@ -2930,6 +2931,11 @@ async def _get_warren_bot_cached(symbol: str, force_refresh: bool) -> dict:
 # Performance / Outcome Tracking endpoints
 # =============================================================================
 
+async def _all_outcomes(build_query) -> list[dict]:
+    """Every matching outcome row. In a thread: several round trips would hold up other requests."""
+    return await asyncio.get_running_loop().run_in_executor(None, lambda: fetch_all(build_query))
+
+
 @app.get("/api/performance/outcomes", tags=["performance"])
 async def get_performance_outcomes(
     days:          int  = Query(90, description="Look-back window in days"),
@@ -2992,13 +2998,8 @@ async def get_performance_accuracy(
         raise HTTPException(status_code=503, detail="Database unavailable")
 
     try:
-        rows = (
-            _supabase
-            .table("recommendation_outcomes")
-            .select("action,outcome_t90,outcome_t180,outcome_t365,alpha_t90,alpha_t180,alpha_t365")
-            .execute()
-            .data or []
-        )
+        rows = await _all_outcomes(lambda: _supabase.table("recommendation_outcomes").select(
+            "id,action,outcome_t90,outcome_t180,outcome_t365,alpha_t90,alpha_t180,alpha_t365"))
 
         from collections import defaultdict
         groups: dict[str, list] = defaultdict(list)
@@ -3067,16 +3068,12 @@ async def get_performance_calibration(
         raise HTTPException(status_code=503, detail="Database unavailable")
 
     try:
-        rows = (
-            _supabase
-            .table("recommendation_outcomes")
-            .select("composite_score, outcome_t90")
+        rows = await _all_outcomes(
+            lambda: _supabase.table("recommendation_outcomes")
+            .select("id,composite_score,outcome_t90")
             .not_.is_("composite_score", "null")
             .not_.is_("outcome_t90", "null")
-            .neq("outcome_t90", "PENDING")
-            .execute()
-            .data or []
-        )
+            .neq("outcome_t90", "PENDING"))
 
         # Five confidence tiers (composite_score is 0–100)
         TIERS = [
@@ -3135,15 +3132,11 @@ async def get_performance_alpha_chart(
 
     try:
         cutoff = str(date.today() - timedelta(weeks=weeks))
-        rows = (
-            _supabase
-            .table("recommendation_outcomes")
-            .select("rec_date,alpha_t90,outcome_t90")
+        rows = await _all_outcomes(
+            lambda: _supabase.table("recommendation_outcomes")
+            .select("id,rec_date,alpha_t90")
             .gte("rec_date", cutoff)
-            .not_.is_("alpha_t90", "null")
-            .execute()
-            .data or []
-        )
+            .not_.is_("alpha_t90", "null"))
 
         # Bucket into ISO weeks
         from collections import defaultdict
@@ -3598,6 +3591,8 @@ async def get_agent_attribution(
 
 # ── 14. P5-E: Live performance snapshot ────────────────────────────────────────
 
+MAX_LIVE_RECS = 1000
+
 @app.get("/api/performance/live", tags=["performance"])
 async def get_live_performance(
     _: None = Depends(require_api_key),
@@ -3621,12 +3616,19 @@ async def get_live_performance(
         def _run():
             from agents.outcome_tracker import get_live_performance_summary
             return get_live_performance_summary()
-        summary = await loop.run_in_executor(None, _run)
-        return _sanitise_floats(summary or {})
+        summary = await loop.run_in_executor(None, _run) or {}
+        # The totals cover every open rec; the list stays at the 1,000 rows it always
+        # had (best alpha first, the dashboard shows 20).
+        return _sanitise_floats({**summary, "recs": summary.get("recs", [])[:MAX_LIVE_RECS]}
+                                if summary else {})
     except Exception as exc:
         log.error("performance/live error: %s", exc)
         raise HTTPException(status_code=500, detail=str(exc))
 
+
+# Every scored row with its agent votes is several MB and changes once a day (16:30 IST)
+_LIVE_ATTRIBUTION_TTL = 600     # seconds
+_live_attribution_cache: dict = {"ts": 0.0, "agents": None}
 
 @app.get("/api/attribution/live", tags=["performance"])
 async def get_live_attribution(
@@ -3653,7 +3655,10 @@ async def get_live_attribution(
         def _run():
             from agents.outcome_tracker import run_live_attribution
             return run_live_attribution()
-        agents = await loop.run_in_executor(None, _run)
+        agents = _live_attribution_cache["agents"]
+        if not agents or time.time() - _live_attribution_cache["ts"] > _LIVE_ATTRIBUTION_TTL:
+            agents = await loop.run_in_executor(None, _run)
+            _live_attribution_cache.update(ts=time.time(), agents=agents)
         note = (
             "Live attribution based on current prices vs NIFTY 50. "
             "Updates daily at 16:30 IST. 90-day resolved data will replace this once available."

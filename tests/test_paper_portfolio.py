@@ -20,6 +20,7 @@ from agents.paper_portfolio import (
     DEFAULT_TARGET_PCT,
     HORIZON_DAYS,
 )
+from tests.fake_postgrest import FakeClient
 
 
 # ─── _get_allocation_inr ─────────────────────────────────────────────────────
@@ -233,56 +234,76 @@ class TestOpenNewPositions:
     def _make_rec(self, rec_id="rec1", symbol="RELIANCE", action="BUY",
                    entry_low=2500, entry_high=2600,
                    position_label="Half position (2.5%)",
-                   created_at="2025-01-15"):
+                   age=0):
         return {
             "id": rec_id, "symbol": symbol, "action": action,
             "entry_low": entry_low, "entry_high": entry_high,
             "position_label": position_label,
-            "created_at": created_at + "T00:00:00+00:00",
+            "created_at": f"{date.today() - timedelta(days=age)}T01:35:00+00:00",
             "stoploss": 2200.0, "target": 3200.0,
             "metadata": {},
         }
 
-    def test_dry_run_does_not_call_insert(self):
+    def _open(self, client, **kw):
         from agents.paper_portfolio import open_new_positions
+        with patch("agents.paper_portfolio._fetch_price_on_date", return_value=25000.0):
+            return open_new_positions(client, **{"dry_run": False, **kw})
 
-        client = MagicMock()
-        client.table.return_value.select.return_value.in_.return_value.order.return_value.execute.return_value.data = [
-            self._make_rec()
-        ]
-        client.table.return_value.select.return_value.execute.return_value.data = []
-
-        with patch("agents.paper_portfolio._fetch_price_on_date", return_value=2550.0), \
-             patch("agents.paper_portfolio._fetch_current_price", return_value=2550.0):
-            result = open_new_positions(client, dry_run=True)
-
-        assert result["opened"] >= 0
-        # insert should NOT have been called in dry run
-        for call in client.method_calls:
-            assert "insert" not in str(call)
+    def test_dry_run_does_not_call_insert(self):
+        client = _book([self._make_rec()])
+        assert self._open(client, dry_run=True)["opened"] == 1
+        assert client.writes == []
 
     def test_skips_avoid_tier(self):
-        from agents.paper_portfolio import open_new_positions
-
-        rec = self._make_rec(position_label="Avoid (0%)")
-        client = MagicMock()
-        client.table.return_value.select.return_value.in_.return_value.order.return_value.execute.return_value.data = [rec]
-        client.table.return_value.select.return_value.execute.return_value.data = []
-
-        result = open_new_positions(client, dry_run=True)
-        assert result["skipped"] >= 1
+        result = self._open(_book([self._make_rec(position_label="Avoid (0%)")]))
+        assert (result["opened"], result["skipped"]) == (0, 1)
 
     def test_skips_already_tracked_rec(self):
-        from agents.paper_portfolio import open_new_positions
+        result = self._open(_book([self._make_rec(rec_id="a")], [{"rec_id": "a", "status": "CLOSED"}]))
+        assert (result["opened"], result["skipped"]) == (0, 1)
 
-        rec = self._make_rec(rec_id="existing-rec")
-        client = MagicMock()
-        client.table.return_value.select.return_value.in_.return_value.order.return_value.execute.return_value.data = [rec]
-        # Existing row has same rec_id
-        client.table.return_value.select.return_value.execute.return_value.data = [{"rec_id": "existing-rec"}]
+    # WP-032: complete reads, and no position for an old call
 
-        result = open_new_positions(client, dry_run=True)
-        assert result["skipped"] >= 1
+    def test_existing_positions_past_the_cap_are_seen(self):
+        recs = [self._make_rec(rec_id=f"r{i}", symbol=f"S{i}") for i in range(1500)]
+        have = [{"rec_id": r["id"], "symbol": r["symbol"], "status": "CLOSED"} for r in recs]
+        assert self._open(_book(recs, have))["opened"] == 0
+        assert self._open(_book(recs, have[:-3]))["opened"] == 3
+
+    @pytest.mark.parametrize("table,nth", [("recommendations", 2), ("paper_portfolio_positions", 1),
+                                           ("paper_portfolio_positions", 2)])
+    def test_a_failed_read_opens_nothing(self, table, nth):
+        recs = [self._make_rec(rec_id=f"r{i}", symbol=f"S{i}") for i in range(1500)]
+        client = _book(recs, [{"rec_id": r["id"], "status": "CLOSED"} for r in recs[:-5]])
+        client.fail[table] = nth
+        result = self._open(client)
+        assert client.writes == [] and result["opened"] == 0
+        assert "connection reset" in result["errors"][0]
+
+    def test_only_recent_recs_are_opened(self):
+        from agents.paper_portfolio import MAX_ENTRY_AGE_DAYS
+        recs = [self._make_rec(rec_id=f"d{age}", symbol=f"S{age}", age=age)
+                for age in (0, 1, MAX_ENTRY_AGE_DAYS, MAX_ENTRY_AGE_DAYS + 1, 20, 89, 200)]
+        client = _book(recs)
+        assert self._open(client)["opened"] == 3
+        assert {w[2]["rec_id"] for w in client.writes} == {"d0", "d1", f"d{MAX_ENTRY_AGE_DAYS}"}
+        assert self._open(client, backfill=True)["opened"] == 4      # CLI --backfill: any age
+
+    def test_old_call_is_not_reopened_when_the_stock_leaves_the_book(self):
+        """A second call was skipped while the first was open; the first then closed."""
+        client = _book([self._make_rec(rec_id="second", age=40)],
+                       [{"rec_id": "first", "symbol": "RELIANCE", "status": "CLOSED"}])
+        assert self._open(client)["opened"] == 0
+
+    def test_the_oldest_recent_call_wins_the_symbol(self):
+        # ids in the opposite order to the dates: pages come back in id order
+        client = _book([self._make_rec(rec_id="a", age=1), self._make_rec(rec_id="b", age=3)])
+        assert self._open(client)["opened"] == 1
+        assert client.writes[0][2]["rec_id"] == "b"
+
+
+def _book(recs, positions=()):
+    return FakeClient({"recommendations": recs, "paper_portfolio_positions": list(positions)})
 
 
 # ─── P5-A: compute_agent_attribution ─────────────────────────────────────────

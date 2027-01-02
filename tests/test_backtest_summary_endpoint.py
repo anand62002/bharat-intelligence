@@ -13,6 +13,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import api.main as m  # noqa: E402  (import at collection — WP-008 guard)
+
 
 def _client(rows_by_split):
     c = MagicMock()
@@ -32,7 +34,6 @@ def _client(rows_by_split):
 
 @pytest.mark.anyio
 async def test_split_all_returns_all_three():
-    import api.main as m
     data = {sp: [{"split_type": sp, "run_date": "2026-11-01"}] for sp in ("TEST", "TRAIN", "FULL")}
     with patch.object(m, "_supabase", _client(data)):
         out = await m.get_backtest_summary(split="all", limit=12, _=None)
@@ -41,7 +42,6 @@ async def test_split_all_returns_all_three():
 
 @pytest.mark.anyio
 async def test_single_split_still_filters():
-    import api.main as m
     data = {sp: [{"split_type": sp}] for sp in ("TEST", "TRAIN", "FULL")}
     with patch.object(m, "_supabase", _client(data)):
         out = await m.get_backtest_summary(split="TRAIN", limit=5, _=None)

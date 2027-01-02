@@ -172,6 +172,7 @@ Stock analysis/
 │   ├── position_sizer.py       # P3-A: 4-tier Kelly position sizing (FULL 5%/HALF 2.5%/QUARTER 1.25%/AVOID 0%)
 │   ├── paper_portfolio.py      # P5-B: Paper portfolio simulation — auto-follows BUY signals, tracks P&L vs Nifty 50
 │   │                           # open_new_positions() seeds paper positions for every new BUY rec (07:05 IST daily)
+│   │                           #   only recs ≤ MAX_ENTRY_AGE_DAYS (5) old; a failed read opens nothing (WP-032)
 │   │                           # update_open_positions() refreshes prices + checks SL/target/horizon exits (16:15 IST)
 │   │                           # save_daily_snapshot() persists portfolio-level P&L metrics for charting
 │   │                           # compute_pnl_metrics() (2026-11-12) — ONE P&L definition for snapshot,
@@ -355,6 +356,8 @@ Stock analysis/
 │   │                           #   FII|MF|INSURANCE|BANK|PROP|OTHER; round_trip = same client bought AND sold
 │   │                           #   (HFT churn, ~half the bulk rows). Job 18:45 IST Mon–Fri.
 │   │                           #   CLI: python -m data.nse_archives [--dry-run] [--backfill-delivery N]
+│   ├── db_paging.py            # WP-032: fetch_all(build_query) — every row of a Supabase select, paged by
+│   │                           #   key (id > last seen); raises if any page fails, never a partial list
 │   ├── nse_mcp.py              # (2026-11-30) NSE's official MCP servers over plain JSON-RPC
 │   │                           #   (no key/cookie; free; informational use; no SLA → always a fallback).
 │   │                           #   call_tool(server, tool, args); index_pes() → index P/E (2nd sector-P/E
@@ -731,6 +734,7 @@ npm start          # CRA dev server on port 3000
 
 ## Key design decisions & conventions
 
+- **A Supabase select returns at most 1,000 rows and does not say it was cut.** For any read that can grow past that, use `data.db_paging.fetch_all(lambda: client.table(...).select("id,..."))` (WP-032). Don't page by offset on a non-unique or missing order, and treat a failed read as "unknown", never as "empty".
 - **Snake_case in DB, camelCase in React.** Transformers in `api/main.py` handle the conversion: `_transform_holding()`, `_transform_recommendation()`, `_transform_research()`.
 - **IS_LIVE / mock data as fallback.** `IS_LIVE = Boolean(API_URL)`. When live, states init empty and fill from API. When no backend (local dev), mock constants are used. No mock data shown in production.
 - **yf_symbol stored separately.** `portfolio_holdings` has both `symbol` (display, e.g. `RELIANCE`) and `yf_symbol` (e.g. `RELIANCE.NS`). GET /api/portfolio uses `yf_symbol` to refresh prices.

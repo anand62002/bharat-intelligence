@@ -30,6 +30,8 @@ if str(_ROOT) not in sys.path:
 from dotenv import load_dotenv
 load_dotenv()
 
+from data.db_paging import fetch_all  # noqa: E402
+
 log = logging.getLogger(__name__)
 
 # ── Status constants ───────────────────────────────────────────────────────────
@@ -200,12 +202,8 @@ def check_alpha_live_coverage(client) -> dict[str, Any]:
     A low coverage (< 50%) after 30+ days indicates the forward poller is failing.
     """
     try:
-        all_rows = (
-            client.table("recommendation_outcomes")
-            .select("id, symbol, alpha_live, entry_price, rec_date")
-            .execute()
-            .data
-        )
+        all_rows = fetch_all(lambda: client.table("recommendation_outcomes")
+                             .select("id,symbol,alpha_live,entry_price,rec_date"))
     except Exception as exc:
         return {"status": WARN, "detail": f"DB query failed: {exc}"}
 
@@ -494,26 +492,16 @@ def check_outcome_seeder(client) -> dict[str, Any]:
     try:
         # Count recs in last 7 days
         since = (date.today() - timedelta(days=7)).isoformat()
-        recs = (
-            client.table("recommendations")
-            .select("id")
-            .gte("created_at", since)
-            .not_.eq("action", "SUPPRESSED")
-            .execute()
-            .data
-        )
-        outcomes = (
-            client.table("recommendation_outcomes")
-            .select("rec_id")
-            .gte("created_at", since)
-            .execute()
-            .data
-        )
+        recs = fetch_all(lambda: client.table("recommendations").select("id")
+                         .gte("created_at", since).neq("action", "SUPPRESSED"))
+        outcomes = fetch_all(lambda: client.table("recommendation_outcomes").select("id,rec_id")
+                             .gte("rec_date", since))      # this table has no created_at
     except Exception as exc:
         return {"status": WARN, "detail": f"DB query failed: {exc}"}
 
     rec_count = len(recs)
-    outcome_count = len(outcomes)
+    # Of these recs, not outcome rows: copies of older calls hid unseeded ones (WP-032)
+    outcome_count = len({r["id"] for r in recs} & {o.get("rec_id") for o in outcomes})
 
     if rec_count == 0:
         return {"status": WARN, "detail": "No non-SUPPRESSED recommendations in last 7 days"}
