@@ -66,6 +66,7 @@ load_dotenv()
 log = logging.getLogger(__name__)
 from data.llm_utils import first_text  # model-agnostic response text extraction
 from data.model_config import HAIKU_MODEL, HAIKU_THINKING  # single source of truth for model IDs
+from data.symbol_map import canonical_ticker, url_ticker
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
@@ -196,9 +197,11 @@ _NSE_OVERRIDES: dict[str, str] = {
     "MAHINDRA":              "M&M.NS",
     # ── BSE-only / wrong-suffix fixes ─────────────────────────────────────────
     "SHAKTIPUMPS":           "SHAKTIPUMP.NS", # Shakti Pumps — NSE ticker is SHAKTIPUMP (no S)
-    "GEVERNOVA":             "522275.BO",     # GE Vernova T&D India Ltd — BSE code only in YF
-    "GE VERNOVA":            "522275.BO",     # space alias
-    "GETDINDIA":             "522275.BO",     # legacy GE T&D India alias
+    "GEVERNOVA":             "GVT&D.NS",      # GE Vernova T&D India Ltd — NSE ticker is GVT&D
+    "GE VERNOVA":            "GVT&D.NS",      # space alias
+    "GETDINDIA":             "GVT&D.NS",      # legacy GE T&D India alias
+    "522275":                "GVT&D.NS",      # retired BSE code (WP-040)
+    "522275.BO":             "GVT&D.NS",      # ... as stored rows still carry it
     "ELFORGE":               "ELFORGE.BO",   # E L Forge Ltd — BSE listed; .NS returns no data
 }
 
@@ -456,7 +459,7 @@ def _fetch_current_price(yf_symbol: str) -> float | None:
     """
     Fetches the latest closing price for a single yfinance symbol.
 
-    Uses progressively longer periods so BSE-only stocks (e.g. 522275.BO)
+    Uses progressively longer periods so BSE-only stocks (e.g. ELFORGE.BO)
     that sometimes return empty on short windows still get a price.
     progress= param was removed in yfinance ≥1.0 — never pass it.
     """
@@ -693,10 +696,6 @@ def _transform_holding(row: dict) -> dict:
             for c in ((row.get("_review") or {}).get("claims") or []) if isinstance(c, dict)
         ],
     }
-
-
-def _base_ticker(sym: Any) -> str:
-    return str(sym or "").strip().upper().replace(".NS", "").replace(".BO", "")
 
 
 def _is_review(row: dict) -> bool:
@@ -1115,14 +1114,14 @@ async def get_recommendations(
     # Portfolio tab. Excluded here by default — and so are the older portfolio
     # recs for those symbols, which would otherwise resurface as the newest row.
     if not include_reviews:
-        reviewed = {_base_ticker(r["symbol"]) for r in rows if _is_review(r)}
+        reviewed = {canonical_ticker(r["symbol"]) for r in rows if _is_review(r)}
         rows = [r for r in rows if not _is_review(r)
-                and (r.get("is_discovery") or _base_ticker(r["symbol"]) not in reviewed)]
+                and (r.get("is_discovery") or canonical_ticker(r["symbol"]) not in reviewed)]
 
     # One card per stock — rows arrive newest first, so the first seen wins.
     seen: dict[str, dict] = {}
     for row in rows:
-        seen.setdefault(row["symbol"], row)
+        seen.setdefault(canonical_ticker(row["symbol"]), row)
     rows = list(seen.values())[:limit]
 
     recs = [_transform_recommendation(r) for r in rows]
@@ -2274,7 +2273,7 @@ async def debug_screener(
     candidates = list({slug, sym})  # dedup
     for candidate in candidates:
         for variant in ("consolidated/", ""):
-            url = f"https://www.screener.in/company/{candidate}/{variant}"
+            url = f"https://www.screener.in/company/{url_ticker(candidate)}/{variant}"
             try:
                 t0 = _time.time()
                 r  = session.get(

@@ -545,7 +545,7 @@ Results cached in `_symbol_cache` dict for process lifetime.
 | `MUTHOOT` | `MUTHOOTFIN.NS` | Short alias |
 | `L&T` / `LNT` | `LT.NS` | Larsen & Toubro |
 | `SHAKTIPUMPS` | `SHAKTIPUMP.NS` | NSE ticker drops trailing S |
-| `GEVERNOVA` / `GE VERNOVA` / `GETDINDIA` | `522275.BO` | GE Vernova T&D India — BSE only in YF |
+| `GEVERNOVA` / `GE VERNOVA` / `GETDINDIA` / `522275` | `GVT&D.NS` | GE Vernova T&D India — `522275.BO` retired (WP-040: no price source). Use `symbol_map.url_ticker()` for the `&` in URLs and `canonical_ticker()` to compare stored symbols |
 | `ELFORGE` | `ELFORGE.BO` | El Forge Ltd — BSE-listed only |
 
 ---

@@ -316,9 +316,9 @@ def test_correlation_matrix_drops_symbol_without_history_and_is_json_safe():
     import pandas as pd
     from agents.portfolio_risk import _correlation_matrix
     rets = pd.DataFrame({"A.NS": [0.01, -0.02, 0.03, 0.0], "B.NS": [0.02, -0.01, 0.02, 0.01],
-                         "522275.BO": [np.nan] * 4})
+                         "ELFORGE.BO": [np.nan] * 4})
     m = _correlation_matrix(rets)
-    assert "522275.BO" not in m
+    assert "ELFORGE.BO" not in m
     json.dumps(m, allow_nan=False)
 
 

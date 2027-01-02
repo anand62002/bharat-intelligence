@@ -1071,16 +1071,22 @@ function DiscoveryDetail({s,narrow,isHeld,onBack,onAdd,onAsk,valuationCache,setV
 const HOLDING_TICKER_ALIASES={
   IHCL:"INDHOTEL", BHARATSEAT:"BHARATSE", HITACHIENERGYINDIA:"POWERINDIA", ZOMATO:"ETERNAL",
   MUTHOOT:"MUTHOOTFIN", LNT:"LT", "L&T":"LT", SHAKTIPUMPS:"SHAKTIPUMP",
-  GEVERNOVA:"522275", GETDINDIA:"522275",
+  GEVERNOVA:"GVT&D", "GE VERNOVA":"GVT&D", GETDINDIA:"GVT&D", "522275":"GVT&D",
 };
 /** Map of ticker (no .NS/.BO) → holding, so a rec can find the holding it is about. */
-const holdingsByTicker=portfolio=>{
+export const holdingsByTicker=portfolio=>{
   const m=new Map();
   (portfolio||[]).filter(h=>h.status!=="exited").forEach(h=>{
     const sym=cleanSym(h.symbol).toUpperCase();
     m.set(sym,h);
     if(h.yfSymbol) m.set(cleanSym(h.yfSymbol).toUpperCase(),h);
-    if(HOLDING_TICKER_ALIASES[sym]) m.set(HOLDING_TICKER_ALIASES[sym],h);
+    // every code of the same stock, so a rec saved under an older one still matches
+    const yf=cleanSym(h.yfSymbol).toUpperCase();
+    const tick=HOLDING_TICKER_ALIASES[yf]||HOLDING_TICKER_ALIASES[sym];
+    if(tick){
+      m.set(tick,h);
+      Object.keys(HOLDING_TICKER_ALIASES).forEach(a=>{ if(HOLDING_TICKER_ALIASES[a]===tick) m.set(a,h); });
+    }
   });
   return m;
 };
@@ -4615,7 +4621,7 @@ export default function App(){
                 newsTopic={newsSymbol}
                 onNewsTopic={t=>{
                   setNewsSymbol(t);
-                  return apiFetch(`/api/news/${t}`)
+                  return apiFetch(`/api/news/${encodeURIComponent(t)}`)
                     .then(d=>{ setMarketNews(Array.isArray(d?.news)?d.news:[]); return true; })
                     .catch(()=>false);
                 }}

@@ -27,6 +27,7 @@ Why this module exists:
 import logging
 import re
 from typing import Optional
+from urllib.parse import quote
 
 log = logging.getLogger(__name__)
 
@@ -86,10 +87,10 @@ YF_SYMBOL_MAP: dict[str, Optional[str]] = {
 
     # ── BSE-only / wrong-suffix fixes ─────────────────────────────────────────
     "SHAKTIPUMPS":      "SHAKTIPUMP.NS",      # Shakti Pumps — NSE ticker is SHAKTIPUMP (no S)
-    "GEVERNOVA":        "522275.BO",          # GE Vernova T&D India Ltd — NSE ticker absent in YF;
-                                              # BSE code 522275 is the only working YF handle
-    "GE VERNOVA":       "522275.BO",          # space-variant alias
-    "GETDINDIA":        "522275.BO",          # legacy GE T&D India alias
+    "GEVERNOVA":        "GVT&D.NS",           # GE Vernova T&D India Ltd — NSE ticker is GVT&D
+    "GE VERNOVA":       "GVT&D.NS",           # space-variant alias
+    "GETDINDIA":        "GVT&D.NS",           # legacy GE T&D India alias
+    "522275":           "GVT&D.NS",           # retired BSE code (WP-040) — stored rows still carry 522275.BO
     "ELFORGE":          "ELFORGE.BO",         # E L Forge Ltd — BSE listed; ELFORGE.NS returns no data
     "HDFCFIN":          "HDFCBANK.NS",        # HDFC Bank (post-merger)
     "L&T":              "LT.NS",              # Larsen & Toubro
@@ -122,6 +123,11 @@ YF_SYMBOL_MAP: dict[str, Optional[str]] = {
     "LAKSHVILAS":       None,
 }
 
+# Codes we once priced a stock under that stopped returning data (WP-040). The
+# last price was repeated day after day, so an entry price stored under one of
+# these is not the price of its date — agents/outcome_tracker.py re-reads it.
+RETIRED_CODES: frozenset[str] = frozenset({"522275"})
+
 # ──────────────────────────────────────────────────────────────────────────────
 # screener.in slug overrides
 # Key   = NSE base symbol (no .NS, UPPERCASE)
@@ -139,11 +145,17 @@ SCREENER_SLUG_MAP: dict[str, str] = {
     "WELSPUNIND":       "WELSPUNLIV",     # old symbol redirects
 
     # ── Special characters ────────────────────────────────────────────────────
-    # screener.in handles & fine in URLs (requests library encodes it)
+    # Slugs are stored raw; put them in a URL through url_ticker(), because
+    # requests leaves "&" in a path as it is.
     "M&M":              "M&M",
     "M&MFIN":           "M&MFIN",
     "BARBEQUE-N":       "BARBEQUE-N",
     "BAJAJ-AUTO":       "BAJAJ-AUTO",
+    "GVT&D":            "GVT&D",          # GE Vernova T&D India
+    "GEVERNOVA":        "GVT&D",
+    "GE VERNOVA":       "GVT&D",
+    "GETDINDIA":        "GVT&D",
+    "522275":           "GVT&D",
 
     # ── Brand / display name vs. NSE symbol ──────────────────────────────────
     "DEEPAKNITRITE":    "DEEPAKNITR",     # screener uses shorter form
@@ -250,6 +262,30 @@ def nse_ticker(symbol: str) -> Optional[str]:
     if not yf_sym or not yf_sym.upper().endswith(".NS"):
         return None
     return yf_sym[:-3].upper()
+
+
+def canonical_ticker(symbol: object) -> str:
+    """
+    Base ticker after the alias map, for deciding whether two stored symbols are
+    the same stock: IHCL.NS and INDHOTEL.NS → INDHOTEL; GEVERNOVA, 522275.BO and
+    GVT&D.NS → GVT&D. Excluded symbols keep their own base; empty stays "".
+    """
+    base = _base(str(symbol or ""))
+    if not base:
+        return ""
+    return _base(resolve_yf(base) or base)
+
+
+def ticker_variants(symbol: str) -> set[str]:
+    """Every suffixed form rows of this stock may be stored under, `symbol` included."""
+    canon = canonical_ticker(symbol)
+    bases = {canon} | {a for a in YF_SYMBOL_MAP if canonical_ticker(a) == canon}
+    return {symbol} | {f"{b}{sfx}" for b in bases for sfx in (".NS", ".BO")}
+
+
+def url_ticker(ticker: str) -> str:
+    """Percent-encode a ticker or slug for a URL path or query value (GVT&D → GVT%26D)."""
+    return quote(ticker, safe="")
 
 
 def resolve_screener(symbol: str) -> str:

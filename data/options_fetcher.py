@@ -43,6 +43,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 from typing import Optional
 
+from data.symbol_map import url_ticker
+
 log = logging.getLogger(__name__)
 
 # ─── NSE session constants ────────────────────────────────────────────────────
@@ -87,9 +89,9 @@ def _fetch_nse_option_chain(symbol: str) -> Optional[dict]:
     """
     sym = symbol.upper().replace(".NS", "").replace(".BO", "")
     url = (
-        _OC_INDEX_URL.format(sym)
+        _OC_INDEX_URL.format(url_ticker(sym))
         if sym in _NSE_INDEX_SYMBOLS
-        else _OC_EQUITY_URL.format(sym)
+        else _OC_EQUITY_URL.format(url_ticker(sym))
     )
     sess = _nse_session()
     if sess is None:

@@ -3,7 +3,7 @@
 // api/main.py::_transform_research() (see tests/test_transform_research.py).
 import React from "react";
 import { renderToString } from "react-dom/server";
-import App, { GovernanceResearchTab, HoldingDetail } from "./App";
+import App, { GovernanceResearchTab, HoldingDetail, holdingsByTicker } from "./App";
 
 // Exact shape _transform_research() returns today.
 const FULL = {
@@ -90,4 +90,13 @@ test("holding detail without a review renders as before", () => {
   const html = renderHolding(HOLDING);
   expect(html).not.toContain("Morning review");
   expect(html).not.toContain(">Thesis<");
+});
+
+test("a holding is found under every code of the same stock", () => {
+  ["522275.BO", "GVT&D.NS", undefined].forEach(yfSymbol => {
+    const h = { symbol: "GEVERNOVA", yfSymbol, status: "holding" };
+    const m = holdingsByTicker([h]);
+    ["GEVERNOVA", "GVT&D", "522275"].forEach(t => expect(m.get(t)).toBe(h));
+    expect(m.get("INDHOTEL")).toBeUndefined();
+  });
 });
