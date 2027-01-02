@@ -41,6 +41,7 @@ Plan: `workplan.yaml` · Review: `REVIEW.md` · Target: `TARGET_ARCHITECTURE.md`
 | WP-034 | IN-QA | #256 | 2027-01-02 | `data/corporate_actions.py`: stored entries put on today's split/bonus basis before t+30/90/180/365, live and candidate-label returns; unknown factor → left unresolved and counted (`split_lookup_failed`). NEEDS-PROD: split_lookup_failed ~0 after the next 16:30 and 18:30 runs |
 | WP-040 | IN-QA | #257 | 2027-01-02 | GE Vernova alias and the retired code 522275.BO resolve to GVT&D.NS; `&` encoded in ticker URLs; holding reviews matched through the alias map, WARNING when one is missing; outcome rows under the retired code measured from the real entry-date price. NEEDS-PROD: alias priced from NSE, aliased reviews shown |
 | WP-032 | IN-QA | #258 | 2027-01-02 | `data/db_paging.py::fetch_all`: outcome and paper-book reads return every row or raise; the seeder and paper book write nothing on a failed read; poller sends one update per distinct result; paper book opens only recs ≤ 5 days old. NEEDS-PROD: second 06:55 run seeds only new recs; rows minus distinct rec_id stops growing |
+| WP-041 | IN-QA | #259 | 2027-01-02 | `STALE_PRICE` alert (DANGER) when an open holding had no fresh price in this run nor in any run of the last trading session; `price_check` in each monitor run's ledger row; a failed Nifty or daily_runs read gives no alert and a WARNING run. NEEDS-PROD: price_check.checked equals holdings_checked in the next run |
 
 ## WP-001 — production check output
 
