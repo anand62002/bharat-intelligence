@@ -18,9 +18,27 @@ feature.
 | What is broken in production, and how badly | Ops files it; the CEO can re-grade |
 | Which hypotheses are worth testing | Quant proposes, PM scores, CEO picks |
 | What a work package contains | PM writes it; Engineer may push back in the issue |
-| What gets built this week (≤ 3) | CEO proposes, **owner approves** |
-| Whether a PR is good enough | QA verdict, **owner merges** |
-| Migrations, env vars, production data, spend, merges, the team's own rules | **owner only** |
+| What gets built | CEO proposes; the **main session approves routine WPs**, the owner approves major ones |
+| Whether a PR is good enough | QA verdict; the **main session merges** routine PRs, the owner decides major ones |
+| Major items (below) | **owner only** |
+
+### Owner delegation (2027-01-02)
+
+The owner asked to be consulted only on significant decisions and for everything
+else to be approved and built without waiting. The **main session** (the one the
+owner is talking to) may therefore add `status:approved` and merge a PR when all
+of these hold: QA-PASS from a separate agent, CI green, no merge conflict, and
+the change is not major. The role agents still never approve or merge.
+
+**Major, always the owner's decision:**
+- deleting or bulk-changing production data, and every database migration
+- changes to what the system recommends: decision rules, thresholds, weights,
+  sizing, stop or target logic, turning on the exposure gate
+- spend, new paid services, secrets, env vars, access and security settings
+- removing a feature the owner uses, or a change that is hard to reverse
+- this team's own rules, and anything QA failed twice
+
+The owner can withdraw this at any time; `agents:paused` still stops everything.
 
 ## Places
 
@@ -63,7 +81,8 @@ request|wp|memo|brief|log`. Severity: `sev:P0|P1|P2`. Owner: `role:*`.
    `.github/workflows/*`. Propose changes as a `type:request` issue.
 8. **De-duplicate.** Search open issues before opening one; comment on the
    existing one instead.
-9. **Stay in budget.** One WP built per day, ≤ 3 approved per week, ≤ 2 QA rounds
+9. **One at a time.** No daily or weekly limit (owner, 2027-01-02), but one WP in
+   the checkout at a time, each merged before the next that touches its files; ≤ 2 QA rounds
    per PR — then escalate to the owner with `role:owner`.
 10. **Project rules apply.** Everything in `CLAUDE.md` (model IDs only in
     `data/model_config.py`, Anthropic clients via `data.llm_utils.anthropic_client`,

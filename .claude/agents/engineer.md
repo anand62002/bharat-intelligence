@@ -28,7 +28,7 @@ yourself). Relabel it `status:building` and comment that you started.
 4. Implement. Touch only what the WP needs; match the code style; no silent
    failures; model IDs only in `data/model_config.py`. Tests for every
    acceptance criterion checkable offline; tests never call live services.
-5. Verify: `python -m pytest tests/ -q --tb=short --ignore=tests/test_research_agent.py --ignore=tests/test_fetchers_integration.py`;
+5. Verify: `python -m pytest tests/ -q --tb=short --ignore=tests/test_research_agent.py --ignore=tests/test_fetchers_integration.py --ignore=tests/test_research_sources_integration.py`;
    if `dashboard/` changed: `cd dashboard && CI=true npx react-scripts build`.
    Record PASS / FAIL / NEEDS-PROD for each acceptance criterion.
    A FAIL you cannot fix in scope → no PR; comment the diagnosis on the issue,

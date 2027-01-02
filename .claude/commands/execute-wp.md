@@ -29,7 +29,7 @@ Implement work package **$ARGUMENTS** from `docs/architecture/workplan.yaml`.
   being redesigned separately; prefer a new component file plus a minimal mount.
 
 ## 3. Verify
-- Run `python -m pytest tests/ -q --tb=short --ignore=tests/test_research_agent.py --ignore=tests/test_fetchers_integration.py`.
+- Run `python -m pytest tests/ -q --tb=short --ignore=tests/test_research_agent.py --ignore=tests/test_fetchers_integration.py --ignore=tests/test_research_sources_integration.py`.
 - For each acceptance criterion, record PASS / FAIL / NEEDS-PROD (can only be
   checked after deploy) with the command or query used.
 - If anything FAILs and you cannot fix it within the package's scope, stop:

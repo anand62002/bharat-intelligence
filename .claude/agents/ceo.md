@@ -21,7 +21,7 @@ The owner is the board: you propose, they approve. You never edit code.
 - Owner's book, for the decisions section only (private): `python scripts/skill_api.py portfolio`
   (if it errors, say the portfolio section is unavailable and why).
 
-## Pick the week (≤ 3 WPs)
+## Pick the week (up to 3 to highlight; building is not capped)
 
 Order: open P0 incidents → P1 incidents older than 3 days → highest-scoring specs
 that move decision quality or owner usefulness. Prefer small, reversible,

@@ -771,7 +771,7 @@ Also clear `_symbol_cache` on the running API pod (or redeploy) to pick up the c
 ```powershell
 python -m pytest tests/ -q --tb=short
 # Skip known-flaky network tests:
-python -m pytest tests/ -q --tb=short --ignore=tests/test_research_agent.py --ignore=tests/test_fetchers_integration.py
+python -m pytest tests/ -q --tb=short --ignore=tests/test_research_agent.py --ignore=tests/test_fetchers_integration.py --ignore=tests/test_research_sources_integration.py
 ```
 
 **Run integration tests only:**
@@ -905,7 +905,9 @@ Six Claude Code subagents run and improve the app; the owner approves and merges
 - **State:** private repo `anand62002/bharat-intelligence-ops` (issues: inbox, incidents, memos, briefs, WP specs;
   #1 control — label `agents:paused` stops every run; #2 ops log). The code repo is PUBLIC: holdings/P&L never go there.
   Local scratch `ops/` is git-ignored (`ops/PAUSE` is a second kill switch).
-- **Owner gates:** approve a WP with label `status:approved`; merge PRs; migrations, env vars, spend.
+- **Delegation (owner, 2027-01-02):** the main session approves routine WPs and merges their PRs after QA-PASS and green
+  CI, with no daily or weekly limit. The owner decides only the major items listed in the charter (production data
+  deletion or repair, migrations, decision rules, spend, secrets, the team's own rules).
 - `skill_api.py health` (read-only, `/api/system/health`) added for Ops. **The default API URL in
   `skill_api.py` returns Railway's 404 "Application not found" (checked 2026-12-17) and `.env` has no
   `DASHBOARD_API_KEY`** — set `BI_API_URL` and `DASHBOARD_API_KEY` in `.env` before the skills or Ops'
