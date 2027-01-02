@@ -824,3 +824,31 @@
   tests: [tests/test_skill_api.py]
   rollback: "Delete .claude/skills/ and scripts/skill_api.py."
   effort_hours: 4
+
+# ──────────────── Stage 6 — agent-team work packages (from 2027-01-02) ────────────────
+
+- id: WP-034
+  title: "Split- and bonus-adjusted outcome and candidate-ledger returns"
+
+  adr: ADR-006
+  why: "Stored entry prices are unadjusted while later prices are split-adjusted, so a split reads as a crash in recommendation_outcomes and in the candidate ledger that the open hypotheses are tested on. First 30-day labels for post-14-December rows arrive about 2027-01-13."
+  depends_on: []
+  risk: medium
+  autonomy: review
+  model: claude-sonnet-5-5
+  touches: [data/corporate_actions.py, agents/outcome_tracker.py, data/candidate_ledger.py, tests/test_corporate_actions.py, tests/test_outcome_tracker.py, tests/test_candidate_labels.py]
+  db_migration: null
+  prod_data_change: "None (rows already written are handled by WP-036)."
+  steps:
+    - "data/corporate_actions.py: factor(yf_symbol, entry_date, stored_entry) from yfinance splits with ex-date after entry_date, cached per run."
+    - "Some stored entries were backfilled from already-adjusted history (forward poller): compare stored_entry with today's adjusted close on entry_date and apply the factor only when the ratio matches the factor, not 1. Test both cases."
+    - "Use stored_entry / factor in run_outcome_tracking, run_forward_polling (t+30 and live) and label_candidates. Never rewrite the stored entry. Nifty is not adjusted."
+    - "If the split lookup fails, leave the horizon unresolved or the label null and count it; do not compute an unadjusted value."
+    - "Tests: 2-for-1, 5-for-1, 2.5-for-1, 1:1 bonus, already-adjusted entry, no split, lookup failure."
+  acceptance:
+    - "pytest tests/test_corporate_actions.py tests/test_outcome_tracker.py tests/test_candidate_labels.py passes"
+    - "Fixture: 2-for-1 split with a flat adjusted price gives return 0, not -50%"
+  tests: [tests/test_corporate_actions.py, tests/test_outcome_tracker.py, tests/test_candidate_labels.py]
+  rollback: "Revert the PR."
+  effort_hours: 4
+  metric: "Decision quality: no outcome or label below -45 pts that is explained by a split after entry."

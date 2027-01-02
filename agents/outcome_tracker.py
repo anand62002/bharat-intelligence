@@ -75,6 +75,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from data import corporate_actions  # noqa: E402
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Constants
 # ─────────────────────────────────────────────────────────────────────────────
@@ -318,13 +320,15 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
     horizon date (rec_date + N days) is now past. If so:
       1. Fetch current / historical price for the stock
       2. Fetch NIFTY 50 price on the horizon date
-      3. Compute abs_return, nifty_return, alpha
+      3. Compute abs_return, nifty_return, alpha — against the entry put on
+         today's split-adjusted basis (WP-034); if that is unknown the horizon
+         stays PENDING and is counted in split_lookup_failed
       4. Classify outcome (HIT/MISS/PARTIAL)
       5. Upsert the row with filled-in fields
 
     Returns:
       { tracked: int, updated: int, hits: int, misses: int,
-        avg_alpha_90d: float | None, errors: list[str] }
+        avg_alpha_90d: float | None, split_lookup_failed: int, errors: list[str] }
     """
     log.info("=== Outcome Tracker run started (dry_run=%s) ===", dry_run)
     today      = date.today()
@@ -356,15 +360,18 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
             )
     except Exception as exc:
         log.error("Failed to fetch recommendation_outcomes: %s", exc)
-        return {"tracked": 0, "updated": 0, "hits": 0, "misses": 0, "avg_alpha_90d": None, "errors": [str(exc)]}
+        return {"tracked": 0, "updated": 0, "hits": 0, "misses": 0, "avg_alpha_90d": None,
+                "split_lookup_failed": 0, "errors": [str(exc)]}
 
     if not rows:
         log.info("No outcome rows found — nothing to evaluate")
-        return {"tracked": 0, "updated": 0, "hits": 0, "misses": 0, "avg_alpha_90d": None, "errors": []}
+        return {"tracked": 0, "updated": 0, "hits": 0, "misses": 0, "avg_alpha_90d": None,
+                "split_lookup_failed": 0, "errors": []}
 
     log.info("Found %d outcome rows to evaluate", len(rows))
 
-    stats = {"tracked": 0, "updated": 0, "hits": 0, "misses": 0, "alpha_90d_values": []}
+    stats = {"tracked": 0, "updated": 0, "hits": 0, "misses": 0, "split_lookup_failed": 0,
+             "alpha_90d_values": []}
 
     for row in rows:
         try:
@@ -418,7 +425,13 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
                     errors.append(f"{symbol} t{horizon}: price data unavailable")
                     continue
 
-                abs_return  = (price_on_date / entry_price) - 1.0
+                adj_entry = corporate_actions.adjusted_entry(yf_sym, rec_date, entry_price)
+                if adj_entry is None:
+                    stats["split_lookup_failed"] += 1
+                    errors.append(f"{symbol} t{horizon}: split adjustment unknown")
+                    continue
+
+                abs_return  = (price_on_date / adj_entry) - 1.0
                 nifty_ret   = (nifty_on_date / nifty_entry) - 1.0
                 alpha       = abs_return - nifty_ret
                 outcome     = _classify_outcome(action, abs_return, alpha)
@@ -431,7 +444,7 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
 
                 log.info(
                     "[%s] t%d: price=%.2f entry=%.2f abs_ret=%.1f%% alpha=%.1f%% → %s",
-                    symbol, horizon, price_on_date, entry_price,
+                    symbol, horizon, price_on_date, adj_entry,
                     abs_return * 100, alpha * 100, outcome
                 )
 
@@ -468,11 +481,14 @@ def run_outcome_tracking(dry_run: bool = False) -> dict:
         "hits":          stats["hits"],
         "misses":        stats["misses"],
         "avg_alpha_90d": round(avg_alpha_90d, 4) if avg_alpha_90d is not None else None,
+        "split_lookup_failed": stats["split_lookup_failed"],
         "errors":        errors,
     }
     log.info(
-        "=== Outcome Tracker done: tracked=%d updated=%d hits=%d misses=%d avg_alpha_90d=%s ===",
+        "=== Outcome Tracker done: tracked=%d updated=%d hits=%d misses=%d split_lookup_failed=%d "
+        "avg_alpha_90d=%s ===",
         result["tracked"], result["updated"], result["hits"], result["misses"],
+        result["split_lookup_failed"],
         f"{result['avg_alpha_90d']:.2%}" if result["avg_alpha_90d"] is not None else "N/A"
     )
     return result
@@ -516,13 +532,16 @@ def run_forward_polling(dry_run: bool = False) -> dict:
 
     For every recommendation_outcomes row where outcome_t90 is still PENDING:
       1. Batch-fetch current prices for all symbols + NIFTY in one yfinance call
-      2. Compute live abs_return, nifty_return, alpha
+      2. Compute live abs_return, nifty_return, alpha — against the entry put on
+         today's split-adjusted basis (WP-034); if that is unknown the row is
+         left as it was and counted in split_lookup_failed
       3. Update price_live / nifty_live / alpha_live / return_live / days_live / live_updated_at
       4. If rec_date + 30 days is past → also resolve the t+30 milestone
          (price_t30, nifty_t30, alpha_t30, outcome_t30)
 
     Returns:
-      { polled: int, live_updated: int, t30_resolved: int, errors: list[str] }
+      { polled: int, live_updated: int, t30_resolved: int,
+        split_lookup_failed: int, errors: list[str] }
     """
     log.info("=== Forward Poller run started (dry_run=%s) ===", dry_run)
     today   = date.today()
@@ -534,7 +553,7 @@ def run_forward_polling(dry_run: bool = False) -> dict:
         fetch_client = _supabase() if dry_run else client
         if not fetch_client:
             log.warning("Supabase not configured — forward poller skipped")
-            return {"polled": 0, "live_updated": 0, "t30_resolved": 0, "errors": ["Supabase not configured"]}
+            return {"polled": 0, "live_updated": 0, "t30_resolved": 0, "split_lookup_failed": 0, "errors": ["Supabase not configured"]}
 
         # Use .or_() to correctly match both "PENDING" string AND SQL NULL.
         # Supabase .in_() does NOT translate Python None → SQL IS NULL.
@@ -555,13 +574,13 @@ def run_forward_polling(dry_run: bool = False) -> dict:
                 "run it in Supabase SQL Editor to enable live price tracking."
             )
             return {"polled": 0, "live_updated": 0, "t30_resolved": 0,
-                    "errors": ["Migration p5d_live_performance_columns.sql not applied"]}
+                    "split_lookup_failed": 0, "errors": ["Migration p5d_live_performance_columns.sql not applied"]}
         log.error("Forward poller — failed to fetch rows: %s", exc)
-        return {"polled": 0, "live_updated": 0, "t30_resolved": 0, "errors": [str(exc)]}
+        return {"polled": 0, "live_updated": 0, "t30_resolved": 0, "split_lookup_failed": 0, "errors": [str(exc)]}
 
     if not rows:
         log.info("No PENDING rows — nothing to poll")
-        return {"polled": 0, "live_updated": 0, "t30_resolved": 0, "errors": []}
+        return {"polled": 0, "live_updated": 0, "t30_resolved": 0, "split_lookup_failed": 0, "errors": []}
 
     log.info("Forward poller: %d PENDING rows to refresh", len(rows))
 
@@ -574,11 +593,20 @@ def run_forward_polling(dry_run: bool = False) -> dict:
 
     if not nifty_now:
         log.warning("Could not fetch NIFTY current price — aborting forward poller")
-        return {"polled": 0, "live_updated": 0, "t30_resolved": 0, "errors": ["NIFTY price unavailable"]}
+        return {"polled": 0, "live_updated": 0, "t30_resolved": 0, "split_lookup_failed": 0, "errors": ["NIFTY price unavailable"]}
 
     log.info("Batch prices fetched: %d symbols, NIFTY=%.2f", len(batch_prices), nifty_now)
 
-    stats = {"polled": 0, "live_updated": 0, "t30_resolved": 0}
+    # Splits for every priced symbol in batched downloads, from its earliest call
+    earliest: dict[str, date] = {}
+    for r in rows:
+        sym = _resolve_yf_symbol(r["symbol"])
+        if r.get("rec_date") and sym in batch_prices:
+            d = date.fromisoformat(str(r["rec_date"])[:10])
+            earliest[sym] = min(d, earliest.get(sym, d))
+    corporate_actions.prefetch(earliest)
+
+    stats = {"polled": 0, "live_updated": 0, "t30_resolved": 0, "split_lookup_failed": 0}
 
     for row in rows:
         try:
@@ -642,7 +670,12 @@ def run_forward_polling(dry_run: bool = False) -> dict:
                 continue
 
             days_elapsed  = (today - rec_date).days
-            abs_return    = (current_price / entry_price) - 1.0
+            adj_entry     = corporate_actions.adjusted_entry(yf_sym, rec_date, entry_price)
+            if adj_entry is None:
+                stats["split_lookup_failed"] += 1
+                errors.append(f"{symbol}: split adjustment unknown")
+                continue
+            abs_return    = (current_price / adj_entry) - 1.0
             nifty_ret_now = (nifty_now / nifty_entry) - 1.0
             alpha_now     = abs_return - nifty_ret_now
 
@@ -663,7 +696,7 @@ def run_forward_polling(dry_run: bool = False) -> dict:
                 price_t30   = _fetch_price_on_date(yf_sym, t30_date)
                 nifty_t30   = _fetch_price_on_date(NIFTY_SYMBOL, t30_date)
                 if price_t30 and nifty_t30:
-                    ret_t30   = (price_t30 / entry_price) - 1.0
+                    ret_t30   = (price_t30 / adj_entry) - 1.0
                     nifty_t30_ret = (nifty_t30 / nifty_entry) - 1.0
                     alpha_t30 = ret_t30 - nifty_t30_ret
                     outcome_t30 = _classify_outcome(action, ret_t30, alpha_t30)
@@ -698,8 +731,10 @@ def run_forward_polling(dry_run: bool = False) -> dict:
             errors.append(f"row {row.get('id')}: {exc}")
 
     log.info(
-        "=== Forward Poller done: polled=%d live_updated=%d t30_resolved=%d errors=%d ===",
-        stats["polled"], stats["live_updated"], stats["t30_resolved"], len(errors)
+        "=== Forward Poller done: polled=%d live_updated=%d t30_resolved=%d "
+        "split_lookup_failed=%d errors=%d ===",
+        stats["polled"], stats["live_updated"], stats["t30_resolved"],
+        stats["split_lookup_failed"], len(errors)
     )
     return {**stats, "errors": errors}
 
